@@ -439,6 +439,14 @@ def create_app(
             headers={"Cache-Control": "private, no-cache"},
         )
 
+    @app.get("/b3iq-ui.css", include_in_schema=False)
+    async def b3iq_ui_css() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "b3iq-ui.css",
+            media_type="text/css; charset=utf-8",
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
     @app.get("/styles.css", include_in_schema=False)
     async def styles_css() -> FileResponse:
         return FileResponse(

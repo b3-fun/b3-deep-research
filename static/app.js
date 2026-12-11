@@ -70,38 +70,29 @@ const els = {
 };
 
 // ------------------------------------------------------------------
-// Theme Toggle (Modern Web Guidance: meta color-scheme + system fallback)
+// Theme Toggle (B3IQ Light Zinc default + Dark Zinc toggle)
 // ------------------------------------------------------------------
 function getRenderedTheme() {
   const saved = safeStorageGet("b3dr-color-scheme");
-  if (saved === "dark" || saved === "light") return saved;
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  return saved === "dark" ? "dark" : "light";
 }
 
 function applyTheme(explicit) {
+  const theme = explicit === "dark" ? "dark" : "light";
   const meta = document.querySelector('meta[name="color-scheme"]');
-  const sysTheme = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  if (explicit === "dark" || explicit === "light") {
-    meta.content = explicit;
-    document.documentElement.dataset.theme = explicit;
-  } else {
-    meta.content = "dark light";
-    document.documentElement.dataset.theme = sysTheme;
-  }
-  const rendered = getRenderedTheme();
-  els.themeLabel.textContent = rendered === "dark" ? "Light" : "Dark";
+  if (meta) meta.content = theme;
+  document.documentElement.dataset.theme = theme;
+  els.themeLabel.textContent = theme === "dark" ? "Light" : "Dark";
 }
 
 function toggleTheme() {
   const rendered = getRenderedTheme();
   const target = rendered === "dark" ? "light" : "dark";
-  const sysTheme = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  if (target === sysTheme) {
-    safeStorageRemove("b3dr-color-scheme");
-    applyTheme(null);
-  } else {
-    safeStorageSet("b3dr-color-scheme", target);
-    applyTheme(target);
+  safeStorageSet("b3dr-color-scheme", target);
+  applyTheme(target);
+  if (state.activeDossier) {
+    renderInlineChart(state.activeDossier);
+    renderVerification(state.activeDossier.verifications || []);
   }
 }
 
@@ -160,8 +151,9 @@ async function loadConfig() {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
     els.runtimeModelLabel.textContent = cfg.model || "b3os/default";
-    if (cfg.demo_mode) {
-      els.demoBadge.hidden = false;
+    const isDemo = Boolean(cfg.demo_mode);
+    els.demoBadge.hidden = !isDemo;
+    if (isDemo) {
       els.runtimeModeLabel.textContent = "DEMO_MODE=1 · Offline Preview";
     } else if (cfg.auth_mode === "api-key") {
       els.runtimeModeLabel.textContent = "B3IQ API Key · Live Gateway";
@@ -169,6 +161,7 @@ async function loadConfig() {
       els.runtimeModeLabel.textContent = "B3IQ Sandbox Grant · 0 Keys";
     }
   } catch {
+    els.demoBadge.hidden = true;
     els.runtimeModeLabel.textContent = "Gateway status unknown";
   }
 }
@@ -468,6 +461,7 @@ function renderDossier() {
 function renderBriefingStrip(d) {
   const renders = d.renders || [];
   if (!renders.length) {
+    els.renderStrip.replaceChildren();
     els.renderStrip.hidden = true;
     return;
   }
@@ -819,6 +813,49 @@ function parseSafeSvg(svgString) {
         }
       }
     });
+    // Adapt legacy dark-navy sandbox charts to B3IQ Light/Dark Zinc card styling
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const darkBgSet = new Set(["#0d1328", "#0b0f1e", "#11172f", "#0b1020", "#0e1429"]);
+    const hasLegacyDarkBg = [...svg.querySelectorAll("rect")].some((r) =>
+      darkBgSet.has((r.getAttribute("fill") || "").trim().toLowerCase())
+    );
+    if (hasLegacyDarkBg && !isDark) {
+      svg.querySelectorAll("*").forEach((el) => {
+        const fill = (el.getAttribute("fill") || "").trim().toLowerCase();
+        if (darkBgSet.has(fill)) {
+          el.setAttribute("fill", "#fafafa");
+          if (!el.getAttribute("stroke")) el.setAttribute("stroke", "#e4e4e7");
+        } else if (fill === "#ffffff" || fill === "#e6e8f0" || fill === "#eceef5") {
+          el.setAttribute("fill", "#111114");
+        } else if (fill === "#c9c8d0" || fill === "#b6bacb") {
+          el.setAttribute("fill", "#3f3f46");
+        } else if (fill === "#9496a8") {
+          el.setAttribute("fill", "#71717a");
+        } else if (fill === "#3a4572") {
+          el.setAttribute("fill", "#d4d4d8");
+        } else if (fill === "#2450ff") {
+          el.setAttribute("fill", "#306aff");
+        }
+      });
+    } else if (isDark) {
+      svg.querySelectorAll("*").forEach((el) => {
+        const fill = (el.getAttribute("fill") || "").trim().toLowerCase();
+        if (fill === "#fafafa" || fill === "#ffffff" || darkBgSet.has(fill)) {
+          if (el.tagName.toLowerCase() === "rect") {
+            el.setAttribute("fill", "#1b1c20");
+            el.setAttribute("stroke", "#34353a");
+          }
+        } else if (fill === "#111114") {
+          el.setAttribute("fill", "#f4f4f6");
+        } else if (fill === "#3f3f46" || fill === "#52525b") {
+          el.setAttribute("fill", "#a2a6ae");
+        } else if (fill === "#71717a") {
+          el.setAttribute("fill", "#86878d");
+        } else if (fill === "#d4d4d8") {
+          el.setAttribute("fill", "#34353a");
+        }
+      });
+    }
     return document.importNode(svg, true);
   } catch {
     return null;

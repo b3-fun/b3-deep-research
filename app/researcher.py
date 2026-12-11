@@ -51,7 +51,7 @@ if years:
     if top_years:
         print(f"Publication years observed: {{top_years}}")
 
-# Build clean SVG chart showing source distribution & evidence volume
+# Build clean light-theme B3IQ SVG chart showing source distribution & evidence volume
 bars = sorted(providers.items(), key=lambda kv: (-kv[1], kv[0]))
 max_val = max((v for _, v in bars), default=1)
 bar_rows = []
@@ -59,16 +59,16 @@ for idx, (prov, val) in enumerate(bars):
     y = 58 + idx * 38
     w = max(24, int((val / max_val) * 320))
     bar_rows.append(
-        f'<text x="16" y="{{y + 16}}" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">{{prov.upper()}}</text>'
-        f'<rect x="116" y="{{y}}" width="{{w}}" height="22" rx="3" fill="#2450ff"/>'
-        f'<text x="{{124 + w}}" y="{{y + 15}}" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">{{val}}</text>'
+        f'<text x="16" y="{{y + 15}}" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">{{prov.upper()}}</text>'
+        f'<rect x="116" y="{{y}}" width="{{w}}" height="22" rx="4" fill="#306aff"/>'
+        f'<text x="{{124 + w}}" y="{{y + 15}}" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">{{val}}</text>'
     )
 height = max(140, 82 + len(bars) * 38)
 svg = (
     f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 {{height}}" role="img" aria-label="Evidence source distribution">'
-    f'<rect width="520" height="{{height}}" rx="6" fill="#0d1328"/>'
-    f'<text x="16" y="26" fill="#ffffff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Source Coverage · {safe_topic[:42]}</text>'
-    f'<text x="16" y="42" fill="#9496a8" font-family="ui-monospace, monospace" font-size="10">{{len(sources)}} sources · {{total_chars:,}} chars verified in code-interpreter</text>'
+    f'<rect x="0.5" y="0.5" width="519" height="{{height - 1}}" rx="8" fill="#fafafa" stroke="#e4e4e7"/>'
+    f'<text x="16" y="26" fill="#111114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Source Coverage · {safe_topic[:42]}</text>'
+    f'<text x="16" y="42" fill="#71717a" font-family="ui-monospace, monospace" font-size="10">{{len(sources)}} sources · {{total_chars:,}} chars verified in code-interpreter</text>'
     + "".join(bar_rows)
     + "</svg>"
 )
@@ -811,8 +811,8 @@ class ResearchOrchestrator:
                             "Write a short, deterministic Python 3.12 script using only the standard library "
                             "(json, re, math, statistics, collections) that reads /workspace/sources.json, "
                             "extracts or verifies quantitative claims / counts / dates / comparisons relevant to the topic, "
-                            "prints concise plain-text verification findings, AND prints a clean dark-theme SVG chart "
-                            "(viewBox='0 0 520 220', bg '#0d1328', bars '#2450ff', text '#e6e8f0') wrapped strictly between "
+                            "prints concise plain-text verification findings, AND prints a clean light-theme SVG chart "
+                            "(viewBox='0 0 520 220', bg '#fafafa', border '#e4e4e7', bars '#306aff', title '#111114', labels '#52525b') wrapped strictly between "
                             "<!--CHART_SVG_START--> and <!--CHART_SVG_END-->. Output ONLY Python code."
                         ),
                     },
@@ -1166,15 +1166,15 @@ class ResearchOrchestrator:
         if verify_with_code:
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 190" role="img" aria-label="Demo benchmark comparison">'
-                '<rect width="520" height="190" rx="6" fill="#0d1328"/>'
-                '<text x="16" y="28" fill="#ffffff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Observed p99 Latency Reduction (Demo Preview)</text>'
-                '<text x="16" y="46" fill="#9496a8" font-family="ui-monospace, monospace" font-size="10">Verified in code-interpreter (egress: deny) · -63.9% delta</text>'
-                '<text x="16" y="88" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">BASELINE</text>'
-                '<rect x="112" y="72" width="330" height="24" rx="3" fill="#3a4572"/>'
-                '<text x="450" y="88" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">410 ms</text>'
-                '<text x="16" y="132" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">TUNED</text>'
-                '<rect x="112" y="116" width="119" height="24" rx="3" fill="#2450ff"/>'
-                '<text x="239" y="132" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">148 ms</text>'
+                '<rect x="0.5" y="0.5" width="519" height="189" rx="8" fill="#fafafa" stroke="#e4e4e7"/>'
+                '<text x="16" y="28" fill="#111114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Observed p99 Latency Reduction (Demo Preview)</text>'
+                '<text x="16" y="46" fill="#71717a" font-family="ui-monospace, monospace" font-size="10">Verified in code-interpreter (egress: deny) · -63.9% delta</text>'
+                '<text x="16" y="88" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">BASELINE</text>'
+                '<rect x="112" y="72" width="330" height="24" rx="4" fill="#d4d4d8"/>'
+                '<text x="450" y="88" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">410 ms</text>'
+                '<text x="16" y="132" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">TUNED</text>'
+                '<rect x="112" y="116" width="119" height="24" rx="4" fill="#306aff"/>'
+                '<text x="239" y="132" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">148 ms</text>'
                 "</svg>"
             )
             self.store.add_verification(

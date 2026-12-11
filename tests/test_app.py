@@ -410,11 +410,17 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
         assert index.status_code == 200
         assert index.headers["cache-control"] == "private, no-cache"
         html = index.text
+        assert './b3iq-ui.css' in html
         assert './styles.css' in html
         assert './app.js' in html
         # Zero external CDN scripts or stylesheets (must work under egress: deny)
         assert "https://cdn" not in html
         assert "fonts.googleapis.com" not in html
+
+        kit_css = client.get("/b3iq-ui.css")
+        assert kit_css.status_code == 200
+        assert "text/css" in kit_css.headers["content-type"]
+        assert kit_css.headers["cache-control"] == "private, no-cache"
 
         css = client.get("/styles.css")
         assert css.status_code == 200

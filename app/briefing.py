@@ -117,102 +117,103 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
   body {{
     width: 1200px;
     min-height: 675px;
-    background: #0b0f1e;
-    color: #e6e8f0;
-    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    padding: 36px 42px;
+    background: #f4f4f5;
+    color: #111114;
+    font-family: "Manrope", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 32px 38px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    border-top: 4px solid #2450ff;
+    border-top: 4px solid #306aff;
   }}
   .topbar {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding-bottom: 18px;
-    border-bottom: 1px solid #222b4b;
+    padding: 12px 16px;
+    background: #ffffff;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgb(12 10 9 / 0.07), 0 1px 2px rgb(12 10 9 / 0.05);
   }}
   .brand {{
     display: flex;
     align-items: center;
-    gap: 12px;
-    font-size: 13px;
-    letter-spacing: 0.12em;
+    gap: 10px;
+    font-size: 12.5px;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #c9c8d0;
-    font-weight: 600;
+    color: #3f3f46;
+    font-weight: 700;
   }}
   .mark {{
-    width: 24px;
-    height: 24px;
-    background: #2450ff;
+    width: 28px;
+    height: 28px;
+    background: #306aff;
     color: #ffffff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-family: ui-monospace, "SF Mono", monospace;
-    font-weight: 700;
-    font-size: 12px;
-    border-radius: 4px;
+    border-radius: 7px;
   }}
   .pills {{
     display: flex;
     gap: 8px;
-    font-family: ui-monospace, "SF Mono", monospace;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 11px;
   }}
   .pill {{
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid #2c3861;
-    background: #11172f;
-    color: #c9c8d0;
+    padding: 3px 9px;
+    border-radius: 5px;
+    border: 1px solid #e4e4e7;
+    background: #fafafa;
+    color: #52525b;
+    font-weight: 600;
   }}
   .pill.accent {{
-    background: #2450ff;
-    border-color: #2450ff;
-    color: #ffffff;
+    background: #e8f3ff;
+    border-color: #86baff;
+    color: #0c3eff;
   }}
   .main {{
     display: grid;
     grid-template-columns: 1.15fr 0.85fr;
-    gap: 28px;
-    margin: 22px 0;
+    gap: 20px;
+    margin: 20px 0;
     flex: 1;
   }}
   h1 {{
-    font-size: 30px;
-    line-height: 1.16;
-    letter-spacing: -0.02em;
-    color: #ffffff;
-    margin-bottom: 10px;
+    font-size: 28px;
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+    color: #111114;
+    margin-bottom: 8px;
   }}
   .topic {{
     font-size: 13px;
-    color: #9496a8;
-    margin-bottom: 18px;
+    color: #71717a;
+    margin-bottom: 16px;
     line-height: 1.45;
   }}
   .summary-box {{
-    background: #11172f;
-    border: 1px solid #232d52;
-    border-radius: 8px;
+    background: #ffffff;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgb(12 10 9 / 0.07), 0 1px 2px rgb(12 10 9 / 0.05);
     padding: 18px 20px;
-    margin-bottom: 18px;
+    margin-bottom: 14px;
   }}
   .panel-label {{
-    font-family: ui-monospace, "SF Mono", monospace;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 10px;
-    letter-spacing: 0.14em;
-    color: #9496a8;
+    letter-spacing: 0.12em;
+    color: #71717a;
     text-transform: uppercase;
-    margin-bottom: 10px;
+    font-weight: 600;
+    margin-bottom: 9px;
   }}
   .summary {{
     font-size: 14px;
     line-height: 1.58;
-    color: #d9dce8;
+    color: #3f3f46;
   }}
   .metrics {{
     display: grid;
@@ -220,31 +221,31 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     gap: 10px;
   }}
   .metric {{
-    background: #11172f;
-    border: 1px solid #232d52;
-    border-radius: 6px;
+    background: #ffffff;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgb(12 10 9 / 0.07), 0 1px 2px rgb(12 10 9 / 0.05);
     padding: 12px 14px;
   }}
   .metric .val {{
-    font-family: ui-monospace, "SF Mono", monospace;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 22px;
     font-weight: 700;
-    color: #ffffff;
+    color: #111114;
   }}
   .metric .lbl {{
     font-size: 11px;
-    color: #9496a8;
+    color: #71717a;
     margin-top: 2px;
   }}
   .right {{
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }}
   .chart-wrap, .questions-box, .stdout-box, .sources-box {{
-    background: #11172f;
-    border: 1px solid #232d52;
-    border-radius: 8px;
+    background: #ffffff;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgb(12 10 9 / 0.07), 0 1px 2px rgb(12 10 9 / 0.05);
     padding: 16px 18px;
   }}
   .chart-wrap svg {{
@@ -252,12 +253,14 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     height: auto;
     max-height: 220px;
     display: block;
+    border-radius: 8px;
   }}
   .stdout-box {{
-    font-family: ui-monospace, "SF Mono", monospace;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 11.5px;
     line-height: 1.5;
-    color: #cfd5eb;
+    color: #27272a;
+    background: #fafafa;
     white-space: pre-wrap;
     overflow: hidden;
   }}
@@ -268,15 +271,15 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     gap: 8px;
     font-size: 12.5px;
     line-height: 1.4;
-    color: #d9dce8;
+    color: #3f3f46;
   }}
   .questions-box li {{
     display: flex;
     gap: 10px;
   }}
   .q-idx {{
-    font-family: ui-monospace, "SF Mono", monospace;
-    color: #6b8cff;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
+    color: #0c3eff;
     font-weight: 600;
   }}
   .sources-box ul {{
@@ -291,18 +294,19 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     gap: 8px;
     align-items: baseline;
     font-size: 12px;
-    color: #d9dce8;
+    color: #3f3f46;
   }}
   .cit {{
-    font-family: ui-monospace, "SF Mono", monospace;
-    color: #6b8cff;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
+    color: #0c3eff;
     font-weight: 600;
   }}
   .prov {{
-    font-family: ui-monospace, "SF Mono", monospace;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 10px;
-    color: #9496a8;
-    border: 1px solid #2a345c;
+    color: #71717a;
+    background: #fafafa;
+    border: 1px solid #e4e4e7;
     border-radius: 4px;
     padding: 1px 5px;
     text-align: center;
@@ -315,17 +319,17 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
   .footer {{
     display: flex;
     justify-content: space-between;
-    padding-top: 14px;
-    border-top: 1px solid #222b4b;
-    font-family: ui-monospace, "SF Mono", monospace;
+    padding-top: 12px;
+    border-top: 1px solid #e4e4e7;
+    font-family: "Geist Mono", ui-monospace, "SF Mono", monospace;
     font-size: 11px;
-    color: #7c83a3;
+    color: #71717a;
   }}
 </style>
 </head>
 <body>
   <div class="topbar">
-    <div class="brand"><span class="mark">B3</span>DEEP RESEARCH STUDIO · EXECUTIVE BRIEFING</div>
+    <div class="brand"><span class="mark"><svg viewBox="0 0 28 28" width="28" height="28" fill="none"><g transform="translate(14 14) scale(0.072) translate(-160.41 -103.17)"><path d="M231.076 91.958H237.162C243.305 91.958 247.826 91.4364 250.724 90.3931C253.738 89.3499 255.244 86.51 255.244 81.8734C255.244 76.5413 254.201 73.0638 252.115 71.441C250.028 69.7023 245.45 68.8329 238.379 68.8329H236.814L219.246 68.3113L204.287 68.8329C199.187 68.8329 195.303 69.7602 192.637 71.6149C190.087 73.3536 188.812 76.6572 188.812 81.5256V84.6553H156.124C156.124 70.7455 158.326 61.1245 162.731 55.7924C167.252 50.4603 174.265 47.3886 183.77 46.5772C193.391 45.6498 198.671 45.1282 203.076 45.0123C207.597 44.7805 213.393 44.6646 220.463 44.6646H225.158L250.376 45.1862C263.59 45.1862 273.153 47.4465 279.065 51.9672C285.093 56.372 288.106 64.9497 288.106 77.7004C288.106 81.4097 287.875 84.5394 287.411 87.0895C286.947 89.6397 285.904 92.1319 284.281 94.5661C282.774 96.8844 279.876 98.797 275.588 100.304C270.487 101.695 266.894 102.68 264.807 103.26C274.892 104.419 281.789 106.737 285.498 110.215C289.208 113.576 291.062 120.241 291.062 130.21C291.062 140.411 288.164 148.235 282.369 153.683C276.689 159.015 264.46 161.681 245.681 161.681H219.942L199.418 161.507C184.118 161.507 172.932 159.421 165.861 155.248C158.906 150.959 155.428 141.628 155.428 127.254L155.776 120.995H187.595C187.595 127.138 188.638 131.485 190.725 134.035C192.811 136.469 196.868 137.687 202.896 137.687L221.333 137.86H239.074L243.073 138.034C247.594 138.034 251.187 137.281 253.853 135.774C256.635 134.267 258.026 131.311 258.026 126.906C258.026 122.038 256.925 118.734 254.723 116.996C252.52 115.141 248.927 114.214 243.943 114.214L235.423 114.388H209.336V91.958H231.076Z" fill="#ffffff"/><path d="M29.7458 45.4004H125.369C138.707 45.4004 145.983 46.613 152.046 49.5579C161.4 54.4083 165.211 62.2037 165.211 76.9282C165.211 91.6527 160.014 99.7944 149.101 101.873C160.014 104.731 165.038 113.306 165.038 130.11C165.038 146.913 161.227 152.11 152.046 156.96C146.676 159.732 138.707 160.944 125.369 160.944H29.7458V45.4004ZM114.455 91.4794C121.211 91.4794 123.636 91.133 125.888 90.0936C128.66 88.5345 130.392 85.4164 130.392 81.4321C130.392 77.4478 128.14 73.2903 124.329 71.9045C122.077 71.2116 120.345 71.0384 113.589 71.0384H64.0453V91.4794H114.455ZM114.455 135.133C121.211 135.133 123.636 134.787 125.888 133.747C128.66 132.188 130.392 129.07 130.392 125.086C130.392 121.102 128.14 116.944 124.329 115.558C122.077 114.865 120.345 114.692 113.589 114.692H64.0453V135.133H114.455Z" fill="#ffffff"/></g></svg></span>DEEP RESEARCH STUDIO · EXECUTIVE BRIEFING</div>
     <div class="pills">
       <span class="pill accent">{verif_badge}</span>
       <span class="pill">{depth}</span>
