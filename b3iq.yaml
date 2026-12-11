@@ -52,8 +52,8 @@ services:
     readiness:
       http: { port: 8000, path: /healthz }
       timeout_s: 120
-    vcpu: 2
-    memory_mib: 2048
+    vcpu: 1
+    memory_mib: 512
     uses:
       - model/b3os/default
       - vision
