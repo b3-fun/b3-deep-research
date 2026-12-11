@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import html
 import json
 import re
 import secrets
+import sqlite3
 import time
 from collections import Counter
+from itertools import zip_longest
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from .b3iq_client import B3IQClient, B3IQError
 from .config import Settings
@@ -42,6 +45,43 @@ PROVIDER_LABELS = {
 }
 
 
+_ARXIV_HOSTS = frozenset({"arxiv.org", "export.arxiv.org", "ar5iv.org", "ar5iv.labs.arxiv.org"})
+_ARXIV_NEW_ID_RE = re.compile(
+    r"^/(?:abs|pdf|html|e-print|format)/(\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?$",
+    re.IGNORECASE,
+)
+_ARXIV_OLD_ID_RE = re.compile(
+    r"^/(?:abs|pdf|html|e-print|format)/([a-z-]+(?:\.[a-z-]+)?/\d{7})(?:v\d+)?(?:\.pdf)?$",
+    re.IGNORECASE,
+)
+_TRACKING_QUERY_PARAMS = frozenset(
+    {
+        "fbclid",
+        "gclid",
+        "mc_cid",
+        "mc_eid",
+        "yclid",
+        "_hsenc",
+        "_hsmi",
+        "ref_src",
+        "ref_url",
+        "si",
+    }
+)
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:\[?\d{4}\.\d{4,5}(?:v\d+)?\]?\s*[:\-–—]?\s*|"
+    r"\[(?:pdf|arxiv|html|video|preprint)\]\s*|"
+    r"(?:show|ask|launch|tell)\s+hn\s*:\s*)+",
+    re.IGNORECASE,
+)
+_TITLE_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:\||—|–|\s-\s)\s*(?:arxiv(?:\.org)?|wikipedia|hacker\s*news|github|"
+    r"openreview|papers\s+with\s+code|hugging\s*face|huggingface|pdf|preprint|blog)|"
+    r"\s*[\(\[]pdf[\)\]])\s*$",
+    re.IGNORECASE,
+)
+
+
 def _extract_domain(url: str) -> str:
     try:
         host = (urlparse(url).netloc or "").lower().strip()
@@ -50,6 +90,192 @@ def _extract_domain(url: str) -> str:
         return host
     except Exception:
         return ""
+
+
+def _is_arxiv_url(url: str) -> bool:
+    dom = _extract_domain(url)
+    return dom in _ARXIV_HOSTS
+
+
+def canonicalize_url(url: str) -> str:
+    """Canonicalize a source URL for deduplication.
+
+    Normalizes scheme/host casing, treats http/https and www. equivalently, strips fragments,
+    trailing slashes, and tracking query parameters (utm_*, etc.), and normalizes arXiv
+    /pdf/<id>(.pdf), /abs/<id>vN, /html/<id> URLs to https://arxiv.org/abs/<id>.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw.rstrip("/").lower()
+
+    scheme = (parts.scheme or "").lower()
+    if scheme not in {"http", "https"} or not parts.netloc:
+        return raw.rstrip("/").lower()
+
+    host = (parts.hostname or "").lower().strip()
+    if host.startswith("www."):
+        host = host[4:]
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = host
+    if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{host}:{port}"
+
+    path = re.sub(r"/{2,}", "/", parts.path or "")
+    if path != "/":
+        path = path.rstrip("/")
+    else:
+        path = ""
+
+    # Normalize arXiv abs / pdf / html / versioned variants to canonical /abs/<id>
+    if host in _ARXIV_HOSTS:
+        m_new = _ARXIV_NEW_ID_RE.match(path)
+        if m_new:
+            return f"https://arxiv.org/abs/{m_new.group(1).lower()}"
+        m_old = _ARXIV_OLD_ID_RE.match(path)
+        if m_old:
+            return f"https://arxiv.org/abs/{m_old.group(1).lower()}"
+
+    kept_params = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+    ]
+    kept_params.sort(key=lambda kv: (kv[0].lower(), kv[1]))
+    query = urlencode(kept_params, doseq=True)
+
+    return urlunsplit(("https", netloc, path, query, ""))
+
+
+def normalize_title_for_dedup(title: str) -> str:
+    """Normalize a source title by stripping arXiv IDs, tags, site suffixes, and punctuation."""
+    s = clean_ws(str(title or ""))
+    if not s:
+        return ""
+    s = _TITLE_PREFIX_RE.sub("", s).strip()
+    for _ in range(2):
+        updated = _TITLE_SUFFIX_RE.sub("", s).strip()
+        if updated == s:
+            break
+        s = updated
+    s = re.sub(r"[^a-z0-9]+", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _non_year_numbers(norm_title: str) -> set[str]:
+    return {
+        n
+        for n in re.findall(r"\d+", norm_title)
+        if not (len(n) == 4 and n.startswith(("19", "20")))
+    }
+
+
+def titles_are_near_duplicate(title_a: str, title_b: str) -> bool:
+    """Return True when two titles refer to the same paper/article (guarding version numbers)."""
+    na = normalize_title_for_dedup(title_a)
+    nb = normalize_title_for_dedup(title_b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+
+    # Never collapse distinct numbered versions (e.g. FlashAttention-2 vs FlashAttention-3)
+    if _non_year_numbers(na) != _non_year_numbers(nb):
+        return False
+
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(shorter) >= 16:
+        if longer.startswith(shorter) and len(shorter) >= 24 and (len(shorter) / len(longer)) >= 0.65:
+            return True
+        if difflib.SequenceMatcher(None, na, nb).ratio() >= 0.86:
+            return True
+        ta = set(na.split())
+        tb = set(nb.split())
+        if min(len(ta), len(tb)) >= 4 and (len(ta & tb) / len(ta | tb)) >= 0.80:
+            return True
+    elif len(shorter) >= 8:
+        if difflib.SequenceMatcher(None, na, nb).ratio() >= 0.92:
+            return True
+    return False
+
+
+def _merge_duplicate_source(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Enrich an existing kept source with richer metadata/content from a duplicate."""
+    if not existing.get("authors") and incoming.get("authors"):
+        existing["authors"] = incoming["authors"]
+    if not existing.get("published_at") and incoming.get("published_at"):
+        existing["published_at"] = incoming["published_at"]
+    if existing.get("score") is None and incoming.get("score") is not None:
+        existing["score"] = incoming["score"]
+    if len(str(incoming.get("snippet") or "")) > len(str(existing.get("snippet") or "")):
+        existing["snippet"] = incoming["snippet"]
+    inc_md = str(incoming.get("content_markdown") or "")
+    ex_md = str(existing.get("content_markdown") or "")
+    if incoming.get("scraped") and (not existing.get("scraped") or len(inc_md) > len(ex_md)):
+        existing["content_markdown"] = inc_md
+        existing["scraped"] = True
+        existing["scrape_tier"] = incoming.get("scrape_tier") or existing.get("scrape_tier")
+    # Prefer canonical arXiv /abs/ URL + arxiv provider over a raw /pdf/ web hit
+    if (
+        _is_arxiv_url(str(existing.get("url") or ""))
+        and "/pdf/" in str(existing.get("url") or "").lower()
+        and "/abs/" in str(incoming.get("url") or "").lower()
+    ):
+        existing["url"] = incoming["url"]
+        if existing.get("provider") == "web" and incoming.get("provider") == "arxiv":
+            existing["provider"] = "arxiv"
+    ex_title = str(existing.get("title") or "")
+    inc_title = str(incoming.get("title") or "")
+    if ex_title.startswith("[") and not inc_title.startswith("[") and len(inc_title) >= 12:
+        existing["title"] = inc_title
+
+
+def deduplicate_sources(
+    items: list[dict[str, Any]],
+    *,
+    max_total: int | None = None,
+) -> list[dict[str, Any]]:
+    """Deduplicate sources by canonical URL and near-identical title, assigning 1..N indices."""
+    deduped: list[dict[str, Any]] = []
+    by_canonical_url: dict[str, dict[str, Any]] = {}
+    for raw in items:
+        url = clean_ws(str(raw.get("url") or ""))
+        if not url:
+            continue
+        item = dict(raw)
+        item["url"] = url
+        canon = canonicalize_url(url)
+        existing = by_canonical_url.get(canon)
+        if existing is not None:
+            _merge_duplicate_source(existing, item)
+            continue
+
+        title = str(item.get("title") or "")
+        dup_by_title: dict[str, Any] | None = None
+        if title:
+            for kept in deduped:
+                if titles_are_near_duplicate(str(kept.get("title") or ""), title):
+                    dup_by_title = kept
+                    break
+        if dup_by_title is not None:
+            _merge_duplicate_source(dup_by_title, item)
+            by_canonical_url[canon] = dup_by_title
+            continue
+
+        by_canonical_url[canon] = item
+        deduped.append(item)
+        if max_total is not None and len(deduped) >= max_total:
+            break
+
+    for idx, src in enumerate(deduped, start=1):
+        src["citation_index"] = idx
+    return deduped
 
 
 def _trim_label(text: str, max_len: int = 26) -> str:
@@ -256,6 +482,48 @@ print("<!--CHART_SVG_END-->")
 '''
 
 
+def _run_local_deterministic_verification(
+    sources: list[dict[str, Any]],
+    *,
+    note: str,
+) -> tuple[str, str | None, float]:
+    """Run deterministic corpus verification locally when remote sandbox hits 429 concurrency limits."""
+    t0 = time.monotonic()
+    scraped = sum(1 for s in sources if s.get("scraped"))
+    total_chars = sum(len(str(s.get("content_markdown") or s.get("snippet") or "")) for s in sources)
+    years: Counter[str] = Counter(
+        str(s.get("published_at") or "")[:4]
+        for s in sources
+        if s.get("published_at")
+    )
+    domain_counts: Counter[str] = Counter()
+    domain_chars: Counter[str] = Counter()
+    for s in sources:
+        dom = _extract_domain(str(s.get("url") or ""))
+        if dom:
+            domain_counts[dom] += 1
+            domain_chars[dom] += len(str(s.get("content_markdown") or s.get("snippet") or ""))
+
+    lines = [
+        f"[Local deterministic fallback] {note}",
+        f"Evidence Corpus Audit: {len(sources)} unique sources ({scraped} full-text scraped)",
+        f"Total evidence volume: {total_chars:,} characters across {len(domain_counts)} domains",
+    ]
+    for dom, cnt in sorted(
+        domain_counts.items(),
+        key=lambda kv: (-kv[1], -domain_chars[kv[0]], kv[0]),
+    )[:6]:
+        lines.append(f"  - {dom}: {cnt} sources ({domain_chars[dom]:,} chars)")
+    if years:
+        top_years = ", ".join(f"{y}: {c}" for y, c in sorted(years.items()) if y.isdigit())
+        if top_years:
+            lines.append(f"Publication years observed: {top_years}")
+
+    chart_svg = build_evidence_distribution_svg(sources) if sources else None
+    duration_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    return "\n".join(lines), chart_svg, duration_ms
+
+
 class ResearchOrchestrator:
     """Coordinates multi-source research runs, SQLite persistence, and live SSE fan-out."""
 
@@ -270,8 +538,11 @@ class ResearchOrchestrator:
         self.store = store
         self.client = client
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
+        self._deleting: set[str] = set()
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
+        self._vision_semaphore = asyncio.Semaphore(4)
+        self._sandbox_semaphore = asyncio.Semaphore(2)
 
     def start_run(
         self,
@@ -344,12 +615,12 @@ class ResearchOrchestrator:
         )
         return self.store.get_dossier(dossier_id)  # type: ignore[return-value]
 
-    def subscribe(self, dossier_id: str) -> asyncio.Queue[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+    def subscribe(self, dossier_id: str) -> asyncio.Queue[dict[str, Any] | None]:
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=256)
         self._subscribers.setdefault(dossier_id, set()).add(q)
         return q
 
-    def unsubscribe(self, dossier_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
+    def unsubscribe(self, dossier_id: str, q: asyncio.Queue[dict[str, Any] | None]) -> None:
         subs = self._subscribers.get(dossier_id)
         if not subs:
             return
@@ -361,6 +632,33 @@ class ResearchOrchestrator:
         task = self._tasks.get(dossier_id)
         return bool(task and not task.done())
 
+    async def cancel_run(
+        self,
+        dossier_id: str,
+        *,
+        deleting: bool = False,
+        timeout_s: float = 5.0,
+    ) -> bool:
+        """Cancel an active research task cleanly before deletion or shutdown."""
+        if deleting:
+            self._deleting.add(dossier_id)
+        task = self._tasks.get(dossier_id)
+        canceled = False
+        if task and not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=timeout_s)
+            canceled = True
+        if deleting:
+            for q in list(self._subscribers.get(dossier_id, ())):
+                try:
+                    q.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+        return canceled
+
+    def clear_deleted(self, dossier_id: str) -> None:
+        self._deleting.discard(dossier_id)
+
     async def shutdown(self, timeout_s: float = 10.0) -> None:
         tasks = list(self._tasks.values())
         for t in tasks:
@@ -368,8 +666,13 @@ class ResearchOrchestrator:
         if tasks:
             await asyncio.wait(tasks, timeout=timeout_s)
 
-    def _emit(self, dossier_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-        evt = self.store.append_event(dossier_id, event_type, payload)
+    def _emit(self, dossier_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        if dossier_id in self._deleting:
+            return None
+        try:
+            evt = self.store.append_event(dossier_id, event_type, payload)
+        except sqlite3.IntegrityError:
+            return None
         for q in list(self._subscribers.get(dossier_id, ())):
             try:
                 q.put_nowait(evt)
@@ -408,23 +711,33 @@ class ResearchOrchestrator:
                         traceparent=traceparent,
                     )
             except asyncio.CancelledError:
-                self.store.update_dossier(
-                    dossier_id,
-                    status="canceled",
-                    error={
-                        "code": "run_canceled",
-                        "status": 499,
-                        "detail": "Research run was canceled during service shutdown.",
-                    },
-                    flush=True,
-                )
-                self._emit(
-                    dossier_id,
-                    "error",
-                    {"code": "run_canceled", "detail": "Research run canceled."},
-                )
+                if dossier_id not in self._deleting:
+                    try:
+                        self.store.update_dossier(
+                            dossier_id,
+                            status="canceled",
+                            error={
+                                "code": "run_canceled",
+                                "status": 499,
+                                "detail": "Research run was canceled during service shutdown.",
+                            },
+                            flush=True,
+                        )
+                        self._emit(
+                            dossier_id,
+                            "error",
+                            {"code": "run_canceled", "detail": "Research run canceled."},
+                        )
+                    except sqlite3.IntegrityError:
+                        pass
+                raise
+            except sqlite3.IntegrityError:
+                if dossier_id in self._deleting:
+                    return
                 raise
             except B3IQError as exc:
+                if dossier_id in self._deleting:
+                    return
                 err = exc.to_dict()
                 elapsed_ms = round((time.monotonic() - t0) * 1000)
                 self.store.update_dossier(
@@ -436,6 +749,8 @@ class ResearchOrchestrator:
                 )
                 self._emit(dossier_id, "error", err)
             except Exception as exc:
+                if dossier_id in self._deleting:
+                    return
                 err = {
                     "status": 500,
                     "code": "orchestrator_error",
@@ -573,6 +888,45 @@ class ResearchOrchestrator:
                 "verified_with_code": bool(verification and not verification.get("error")),
             },
         )
+        await self._maybe_publish_report(dossier_id, traceparent=traceparent)
+
+    async def _maybe_publish_report(self, dossier_id: str, *, traceparent: str | None = None) -> None:
+        """Optionally screenshot the completed dossier and post to Slack via a B3IQ routine.
+
+        Off by default (B3IQ_PUBLISH=on + routines/publish-report.yaml via b3iq.slack.yaml).
+        Never raises: a finished dossier stays completed whether or not Slack publishing succeeds.
+        """
+        routine = self.settings.publish_routine
+        if not self.settings.publish_enabled or not routine or self.settings.demo_mode:
+            return
+        dossier = self.store.get_dossier(dossier_id)
+        if not dossier:
+            return
+        try:
+            from .briefing import build_briefing_html
+
+            payload: dict[str, Any] = {
+                "dossier_id": dossier_id,
+                "title": str(dossier.get("title") or dossier.get("topic") or "")[:300],
+                "html": build_briefing_html(dossier),
+                "report_url": (
+                    f"{self.settings.public_url}/#dossier={dossier_id}"
+                    if self.settings.public_url
+                    else ""
+                ),
+            }
+            if self.settings.slack_channel:
+                payload["channel"] = self.settings.slack_channel
+            await self.client.run_routine(
+                routine,
+                payload,
+                wait_s=5,
+                poll_timeout_s=5.0,
+                traceparent=traceparent,
+            )
+        except Exception:
+            # Publishing to Slack is strictly best-effort and must never fail the dossier.
+            return
 
     async def _stage_plan(
         self,
@@ -677,9 +1031,10 @@ class ResearchOrchestrator:
             per_query = 4 if depth == "quick" else 6
             for q in plan["web_queries"]:
                 try:
-                    res = await self.client.vision_search(
-                        q, limit=per_query, traceparent=traceparent
-                    )
+                    async with self._vision_semaphore:
+                        res = await self.client.vision_search(
+                            q, limit=per_query, traceparent=traceparent
+                        )
                     for item in res.get("results") or []:
                         if not isinstance(item, dict):
                             continue
@@ -788,22 +1143,14 @@ class ResearchOrchestrator:
             coros.append(fetch_hn())
 
         buckets = await asyncio.gather(*coros)
-        for bucket in buckets:
-            raw_items.extend(bucket)
+        for group in zip_longest(*buckets):
+            for item in group:
+                if item is not None:
+                    raw_items.append(item)
 
-        # Deduplicate by normalized URL, keeping balanced diversity across providers
-        deduped: list[dict[str, Any]] = []
-        seen_urls: set[str] = set()
+        # Deduplicate by canonicalized URL and near-identical titles
         max_total = 10 if depth == "quick" else 18
-        for item in raw_items:
-            norm_url = item["url"].rstrip("/").lower()
-            if norm_url in seen_urls:
-                continue
-            seen_urls.add(norm_url)
-            item["citation_index"] = len(deduped) + 1
-            deduped.append(item)
-            if len(deduped) >= max_total:
-                break
+        deduped = deduplicate_sources(raw_items, max_total=max_total)
 
         self.store.replace_sources(dossier_id, deduped)
         for src in deduped:
@@ -891,10 +1238,11 @@ class ResearchOrchestrator:
 
         if method_used == "vision/scrape" and not pages_by_idx:
             async def _scrape_one(u: str) -> dict[str, Any] | None:
-                try:
-                    return await self.client.vision_scrape(u, traceparent=traceparent)
-                except B3IQError:
-                    return None
+                async with self._vision_semaphore:
+                    try:
+                        return await self.client.vision_scrape(u, traceparent=traceparent)
+                    except B3IQError:
+                        return None
 
             pages_by_idx = list(await asyncio.gather(*[_scrape_one(u) for u in urls]))
 
@@ -1023,43 +1371,33 @@ class ResearchOrchestrator:
             pass
 
         sandbox_id: str | None = None
-        try:
-            sbx = await self.client.create_hands_sandbox(
-                vcpu=1,
-                memory_mib=1024,
-                timeout_s=180,
-                metadata={"dossier_id": dossier_id},
-                traceparent=traceparent,
-            )
-            sandbox_id = str(sbx.get("id") or "")
-            self._emit(
-                dossier_id,
-                "code_verify",
-                {
-                    "phase": "sandbox_ready",
-                    "sandbox_id": sandbox_id,
-                    "template": "code-interpreter",
-                    "egress": "deny",
-                    "secrets": "none",
-                },
-            )
-            await self.client.write_sandbox_file(
-                sandbox_id,
-                "/workspace/sources.json",
-                json.dumps(sandbox_sources),
-                traceparent=traceparent,
-            )
-            result = await self.client.run_sandbox_code(
-                sandbox_id,
-                code,
-                language="python",
-                timeout_ms=30000,
-                traceparent=traceparent,
-            )
-
-            # If model-written script errored, retry once with our deterministic corpus auditor
-            if result.get("error") and code != _fallback_verification_script(topic):
-                code = _fallback_verification_script(topic)
+        async with self._sandbox_semaphore:
+            try:
+                sbx = await self.client.create_hands_sandbox(
+                    vcpu=1,
+                    memory_mib=1024,
+                    timeout_s=180,
+                    metadata={"dossier_id": dossier_id},
+                    traceparent=traceparent,
+                )
+                sandbox_id = str(sbx.get("id") or "")
+                self._emit(
+                    dossier_id,
+                    "code_verify",
+                    {
+                        "phase": "sandbox_ready",
+                        "sandbox_id": sandbox_id,
+                        "template": "code-interpreter",
+                        "egress": "deny",
+                        "secrets": "none",
+                    },
+                )
+                await self.client.write_sandbox_file(
+                    sandbox_id,
+                    "/workspace/sources.json",
+                    json.dumps(sandbox_sources),
+                    traceparent=traceparent,
+                )
                 result = await self.client.run_sandbox_code(
                     sandbox_id,
                     code,
@@ -1068,83 +1406,144 @@ class ResearchOrchestrator:
                     traceparent=traceparent,
                 )
 
-            raw_stdout = str(result.get("stdout") or "")
-            stderr = str(result.get("stderr") or "")
-            exec_err = result.get("error")
-            duration_ms = float(result.get("duration_ms") or 0.0)
-            chart_svg, cleaned_stdout = extract_chart_svg(raw_stdout)
-            chart_png_b64: str | None = None
-            for item in result.get("results") or []:
-                if not isinstance(item, dict):
-                    continue
-                mime = str(item.get("mime_type") or "")
-                data = str(item.get("data") or "")
-                if mime == "image/svg+xml" and not chart_svg:
-                    chart_svg = sanitize_svg(data)
-                elif mime == "image/png" and data:
-                    chart_png_b64 = data
+                # If model-written script errored, retry once with our deterministic corpus auditor
+                if result.get("error") and code != _fallback_verification_script(topic):
+                    code = _fallback_verification_script(topic)
+                    result = await self.client.run_sandbox_code(
+                        sandbox_id,
+                        code,
+                        language="python",
+                        timeout_ms=30000,
+                        traceparent=traceparent,
+                    )
 
-            if not exec_err and not chart_png_b64 and is_degenerate_chart_svg(chart_svg) and len(sandbox_sources) >= 2:
-                chart_svg = build_evidence_distribution_svg(sandbox_sources)
+                raw_stdout = str(result.get("stdout") or "")
+                stderr = str(result.get("stderr") or "")
+                exec_err = result.get("error")
+                duration_ms = float(result.get("duration_ms") or 0.0)
+                chart_svg, cleaned_stdout = extract_chart_svg(raw_stdout)
+                chart_png_b64: str | None = None
+                for item in result.get("results") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    mime = str(item.get("mime_type") or "")
+                    data = str(item.get("data") or "")
+                    if mime == "image/svg+xml" and not chart_svg:
+                        chart_svg = sanitize_svg(data)
+                    elif mime == "image/png" and data:
+                        chart_png_b64 = data
 
-            record = self.store.add_verification(
-                dossier_id,
-                sandbox_id=sandbox_id,
-                code=code,
-                stdout=cleaned_stdout,
-                stderr=stderr,
-                error=exec_err if isinstance(exec_err, dict) else None,
-                chart_svg=chart_svg,
-                chart_png_b64=chart_png_b64,
-                duration_ms=duration_ms,
-            )
-            self._emit(
-                dossier_id,
-                "code_verify",
-                {
-                    "phase": "executed",
-                    "sandbox_id": sandbox_id,
-                    "duration_ms": duration_ms,
-                    "has_chart_svg": bool(chart_svg),
-                    "has_chart_png": bool(chart_png_b64),
-                    "stdout_preview": cleaned_stdout[:400],
-                    "error": exec_err,
-                },
-            )
-            return record
-        except B3IQError as exc:
-            record = self.store.add_verification(
-                dossier_id,
-                sandbox_id=sandbox_id,
-                code=code,
-                stdout="",
-                stderr="",
-                error=exc.to_dict(),
-                chart_svg=None,
-                chart_png_b64=None,
-                duration_ms=0.0,
-            )
-            self._emit(
-                dossier_id,
-                "code_verify",
-                {
-                    "phase": "failed",
-                    "sandbox_id": sandbox_id,
-                    "error": exc.to_dict(),
-                },
-            )
-            return record
-        finally:
-            if sandbox_id:
-                try:
-                    await self.client.delete_sandbox(sandbox_id)
+                if not exec_err and not chart_png_b64 and is_degenerate_chart_svg(chart_svg) and len(sandbox_sources) >= 2:
+                    chart_svg = build_evidence_distribution_svg(sandbox_sources)
+
+                record = self.store.add_verification(
+                    dossier_id,
+                    sandbox_id=sandbox_id,
+                    code=code,
+                    stdout=cleaned_stdout,
+                    stderr=stderr,
+                    error=exec_err if isinstance(exec_err, dict) else None,
+                    chart_svg=chart_svg,
+                    chart_png_b64=chart_png_b64,
+                    duration_ms=duration_ms,
+                )
+                self._emit(
+                    dossier_id,
+                    "code_verify",
+                    {
+                        "phase": "executed",
+                        "sandbox_id": sandbox_id,
+                        "duration_ms": duration_ms,
+                        "has_chart_svg": bool(chart_svg),
+                        "has_chart_png": bool(chart_png_b64),
+                        "stdout_preview": cleaned_stdout[:400],
+                        "error": exec_err,
+                    },
+                )
+                return record
+            except B3IQError as exc:
+                if sandbox_id is None and (
+                    exc.status == 429 or exc.code == "concurrency_limited"
+                ):
+                    note = (
+                        f"Remote code-interpreter sandbox hit {exc.code} ({exc.status}) after retries; "
+                        "ran deterministic local Python corpus verification instead."
+                    )
                     self._emit(
                         dossier_id,
                         "code_verify",
-                        {"phase": "destroyed", "sandbox_id": sandbox_id},
+                        {
+                            "phase": "fallback_local",
+                            "reason": exc.code,
+                            "status": exc.status,
+                            "note": note,
+                        },
                     )
-                except Exception:
-                    pass
+                    fallback_code = _fallback_verification_script(topic)
+                    local_stdout, chart_svg, duration_ms = _run_local_deterministic_verification(
+                        sandbox_sources,
+                        note=note,
+                    )
+                    record = self.store.add_verification(
+                        dossier_id,
+                        sandbox_id="local-fallback",
+                        code=fallback_code,
+                        stdout=local_stdout,
+                        stderr="",
+                        error=None,
+                        chart_svg=chart_svg,
+                        chart_png_b64=None,
+                        duration_ms=duration_ms,
+                    )
+                    self._emit(
+                        dossier_id,
+                        "code_verify",
+                        {
+                            "phase": "executed",
+                            "sandbox_id": "local-fallback",
+                            "fallback": True,
+                            "note": note,
+                            "duration_ms": duration_ms,
+                            "has_chart_svg": bool(chart_svg),
+                            "has_chart_png": False,
+                            "stdout_preview": local_stdout[:400],
+                            "error": None,
+                        },
+                    )
+                    return record
+
+                record = self.store.add_verification(
+                    dossier_id,
+                    sandbox_id=sandbox_id,
+                    code=code,
+                    stdout="",
+                    stderr="",
+                    error=exc.to_dict(),
+                    chart_svg=None,
+                    chart_png_b64=None,
+                    duration_ms=0.0,
+                )
+                self._emit(
+                    dossier_id,
+                    "code_verify",
+                    {
+                        "phase": "failed",
+                        "sandbox_id": sandbox_id,
+                        "error": exc.to_dict(),
+                    },
+                )
+                return record
+            finally:
+                if sandbox_id:
+                    try:
+                        await self.client.delete_sandbox(sandbox_id)
+                        self._emit(
+                            dossier_id,
+                            "code_verify",
+                            {"phase": "destroyed", "sandbox_id": sandbox_id},
+                        )
+                    except Exception:
+                        pass
 
     async def _stage_synthesize(
         self,

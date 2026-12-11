@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Deep Research</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%230c3eff'/%3E%3Ctext x='14' y='19' text-anchor='middle' font-family='sans-serif' font-size='13' font-weight='700' fill='%23ffffff'%3EB3%3C/text%3E%3C/svg%3E">
   <script>
     (function () {
       try {
@@ -282,6 +283,12 @@
                     </svg>
                     <span>Copy Markdown</span>
                   </button>
+                  <button type="button" class="b3-menu-item" id="btn-print-pdf" role="menuitem">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M4.5 6V2.75h7V6M4.5 11.5H3.25A1.25 1.25 0 0 1 2 10.25V7.5A1.25 1.25 0 0 1 3.25 6.25h9.5A1.25 1.25 0 0 1 14 7.5v2.75a1.25 1.25 0 0 1-1.25 1.25H11.5M4.5 9.5h7v4h-7v-4Z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span>Print to PDF</span>
+                  </button>
                   <div class="b3-menu-sep" role="separator"></div>
                   <button type="button" class="b3-menu-item" data-tone="danger" id="btn-delete-dossier" role="menuitem">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -363,6 +370,10 @@
           <!-- Tab: Report -->
           <div class="tab-panel" id="panel-report" role="tabpanel">
             <div class="render-strip b3-card" data-kind="box" id="render-strip" hidden></div>
+            <nav class="report-toc b3-card" id="report-toc" hidden aria-label="Report contents">
+              <span class="b3-label toc-label">Contents</span>
+              <ol class="toc-list" id="report-toc-list"></ol>
+            </nav>
             <article class="report-prose b3-card" id="report-prose"></article>
             <section class="citations-footer b3-card" data-kind="box" id="citations-footer" hidden>
               <div class="b3-panel-head">
@@ -370,6 +381,32 @@
                 <span class="b3-label tabular-nums" id="citations-count"></span>
               </div>
               <ol class="b3-rows citations-list" id="citations-list"></ol>
+              <div class="citations-uncited-wrap" id="citations-uncited-wrap" hidden>
+                <button type="button" class="citations-uncited-toggle" id="btn-toggle-uncited" aria-expanded="false"></button>
+                <ol class="b3-rows citations-list" id="citations-uncited-list" hidden></ol>
+              </div>
+            </section>
+            <section class="followup-card b3-card" data-kind="box" id="followup-section" hidden aria-label="Follow-up questions">
+              <div class="b3-panel-head">
+                <span class="panel-title">Follow-up</span>
+                <span class="b3-label tabular-nums" id="followup-count">Ask about this report</span>
+              </div>
+              <div class="followup-list" id="followup-list"></div>
+              <form class="followup-form" id="followup-form">
+                <label for="followup-input" class="visually-hidden">Ask a follow-up question about this dossier</label>
+                <input
+                  id="followup-input"
+                  class="b3-input b3-sunken followup-input"
+                  type="text"
+                  placeholder="Ask a follow-up grounded in this dossier…"
+                  minlength="2"
+                  maxlength="1200"
+                  autocomplete="off"
+                >
+                <button type="submit" class="b3-btn b3-btn-raised" data-size="sm" id="btn-followup-send">
+                  <span id="btn-followup-label">Ask</span>
+                </button>
+              </form>
             </section>
           </div>
 

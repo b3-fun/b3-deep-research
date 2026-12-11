@@ -2,13 +2,24 @@
 
 **Head & Hands multi-source research studio on B3IQ.** Searches arXiv, Wikipedia, and Hacker News via keyless Action Packs, verifies quantitative claims inside an isolated warm `code-interpreter` microVM (`egress: deny`), synthesizes cited dossiers with `b3os/default`, and indexes everything in SQLite FTS5.
 
-<a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/deploy-on-b3iq-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/deploy-on-b3iq-light.svg">
-    <img alt="Deploy on B3IQ" src="./assets/deploy-on-b3iq-dark.svg" height="38">
-  </picture>
-</a>
+<p>
+  <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/deploy-on-b3iq-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="./assets/deploy-on-b3iq-light.svg">
+      <img alt="Deploy on B3IQ" src="./assets/deploy-on-b3iq-dark.svg" height="38">
+    </picture>
+  </a>&nbsp;
+  <a href="https://deep-research.b3iq.app">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/try-live-demo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="./assets/try-live-demo-light.svg">
+      <img alt="Try Live Demo" src="./assets/try-live-demo-dark.svg" height="38">
+    </picture>
+  </a>
+</p>
+
+> **Try it live:** [deep-research.b3iq.app](https://deep-research.b3iq.app) · **Browse all templates:** [b3iq.org/platform/templates](https://b3iq.org/platform/templates)
 
 <br/>
 
@@ -50,7 +61,8 @@ DEMO_MODE=1 .venv/bin/uvicorn app.main:app --port 8000
 <summary><strong>API, Verification & Evals</strong></summary>
 
 - **Head & Hands:** Claims extracted from papers and threads are double-checked with runnable Python code in a disposable sandbox before synthesis.
-- **Endpoints:** `GET /healthz`, `POST /api/research`, `GET /api/research/:id/stream` (SSE), `GET /api/dossiers`, `POST /api/eval`.
+- **Endpoints:** `GET /healthz`, `POST /api/research`, `GET /api/research/:id/stream` (SSE), `GET /api/dossiers`, `POST /api/dossiers/:id/followups`, `POST /api/eval`.
+- **Optional Slack Publishing:** Deploy with `b3iq apply -f b3iq.slack.yaml` (uses `routines/publish-report.yaml`) to screenshot and post finished dossiers to Slack automatically.
 - **CI Evals:** `b3iq.yaml` runs `evals/cases.jsonl` scoring JSON schema validity, inline citation presence, and LLM-judged grounding.
 
 </details>

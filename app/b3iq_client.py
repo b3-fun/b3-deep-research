@@ -2,14 +2,39 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 
-from .config import Settings
+from .config import Settings, sanitize_api_key
 
 TERMINAL_RUN_STATUSES = frozenset({"succeeded", "failed", "canceled", "cancelled"})
+RETRYABLE_STATUSES = frozenset({429, 503})
 DEFAULT_ACTION_MAJOR = "1"
+
+
+def parse_retry_after(header_value: str | None, *, max_delay_s: float = 5.0) -> float | None:
+    """Parse an HTTP Retry-After header (seconds or HTTP-date), capped at max_delay_s."""
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        secs = float(raw)
+        return max(0.0, min(max_delay_s, secs))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, min(max_delay_s, delta))
+    except (TypeError, ValueError):
+        return None
 
 
 def normalize_action_ref(ref: str) -> str:
@@ -53,9 +78,21 @@ class B3IQClient:
         settings: Settings,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        max_retries: int | None = None,
+        retry_base_delay_s: float | None = None,
+        retry_max_delay_s: float | None = None,
+        video_poll_interval_s: float = 1.0,
     ) -> None:
         self.settings = settings
         self.base_url = settings.b3iq_api_url
+        self._max_retries = settings.max_retries if max_retries is None else max(0, max_retries)
+        self._retry_base_delay_s = (
+            settings.retry_base_delay_s if retry_base_delay_s is None else max(0.0, retry_base_delay_s)
+        )
+        self._retry_max_delay_s = (
+            settings.retry_max_delay_s if retry_max_delay_s is None else max(0.0, retry_max_delay_s)
+        )
+        self._video_poll_interval_s = max(0.0, video_poll_interval_s)
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             transport=transport,
@@ -73,14 +110,20 @@ class B3IQClient:
         traceparent: str | None = None,
     ) -> dict[str, str]:
         headers: dict[str, str] = {"content-type": content_type}
-        key = self.settings.b3iq_api_key
-        if key and key != "in-sandbox":
+        key = sanitize_api_key(self.settings.b3iq_api_key)
+        if key:
             headers["authorization"] = f"Bearer {key}"
         elif for_infer:
             headers["authorization"] = "Bearer in-sandbox"
         if traceparent:
             headers["traceparent"] = traceparent
         return headers
+
+    def _compute_retry_delay(self, attempt: int, retry_after_header: str | None) -> float:
+        parsed = parse_retry_after(retry_after_header, max_delay_s=self._retry_max_delay_s)
+        if parsed is not None:
+            return parsed
+        return min(self._retry_max_delay_s, self._retry_base_delay_s * (2**attempt))
 
     async def _request(
         self,
@@ -99,38 +142,48 @@ class B3IQClient:
             content_type=content_type,
             traceparent=traceparent,
         )
-        try:
-            if content is not None:
-                resp = await self._client.request(
-                    method,
-                    path,
-                    content=content,
-                    headers=headers,
-                    timeout=timeout_s,
-                )
-            else:
-                resp = await self._client.request(
-                    method,
-                    path,
-                    json=json_body,
-                    headers=headers,
-                    timeout=timeout_s,
-                )
-        except httpx.TimeoutException as exc:
-            raise B3IQError(
-                status=504,
-                code="upstream_timeout",
-                detail=f"Request to B3IQ timed out after {timeout_s:.0f}s",
-                endpoint=path,
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise B3IQError(
-                status=502,
-                code="upstream_unreachable",
-                detail=f"Could not reach B3IQ gateway at {self.base_url}: {exc}",
-                endpoint=path,
-            ) from exc
+        resp: httpx.Response | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                if content is not None:
+                    resp = await self._client.request(
+                        method,
+                        path,
+                        content=content,
+                        headers=headers,
+                        timeout=timeout_s,
+                    )
+                else:
+                    resp = await self._client.request(
+                        method,
+                        path,
+                        json=json_body,
+                        headers=headers,
+                        timeout=timeout_s,
+                    )
+            except httpx.TimeoutException as exc:
+                raise B3IQError(
+                    status=504,
+                    code="upstream_timeout",
+                    detail=f"Request to B3IQ timed out after {timeout_s:.0f}s",
+                    endpoint=path,
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise B3IQError(
+                    status=502,
+                    code="upstream_unreachable",
+                    detail=f"Could not reach B3IQ gateway at {self.base_url}: {exc}",
+                    endpoint=path,
+                ) from exc
 
+            if resp.status_code in RETRYABLE_STATUSES and attempt < self._max_retries:
+                delay = self._compute_retry_delay(attempt, resp.headers.get("retry-after"))
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continue
+            break
+
+        assert resp is not None
         if resp.status_code == 204 or not resp.content:
             if resp.is_success:
                 return {}
@@ -447,3 +500,31 @@ class B3IQClient:
             timeout_s=20.0,
             traceparent=traceparent,
         )
+
+    async def poll_render_video(
+        self,
+        video_id: str,
+        *,
+        initial: dict[str, Any] | None = None,
+        poll_timeout_s: float = 60.0,
+        poll_interval_s: float | None = None,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        """Poll GET /v1/render/videos/{id} until terminal JobStatus or timeout."""
+        interval = (
+            self._video_poll_interval_s
+            if poll_interval_s is None
+            else max(0.0, poll_interval_s)
+        )
+        current: dict[str, Any] = dict(initial) if isinstance(initial, dict) else {}
+        if current.get("status") in TERMINAL_RUN_STATUSES or poll_timeout_s <= 0:
+            return current
+        deadline = time.monotonic() + poll_timeout_s
+        while current.get("status") not in TERMINAL_RUN_STATUSES and time.monotonic() < deadline:
+            if interval > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(interval, remaining))
+            current = await self.get_render_video(video_id, traceparent=traceparent)
+        return current

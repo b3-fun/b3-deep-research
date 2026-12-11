@@ -1,0 +1,82 @@
+# Optional variant of b3iq.yaml that adds automatic Render-screenshot -> Slack publishing
+# when a dossier completes. Store an io.b3os/slack connection in your B3IQ project, set
+# SLACK_CHANNEL below, and deploy with: `b3iq apply -f b3iq.slack.yaml`.
+version: 1
+name: deep-research
+description: Multi-source Deep Research Studio on B3IQ with automatic Render briefing card publishing to Slack.
+
+infer:
+  models:
+    - id: b3os/default
+      kind: chat
+      needs: [tools]
+      min_context_tokens: 16384
+
+actions:
+  packs:
+    - id: io.b3os/arxiv
+    - id: io.b3os/wikipedia
+    - id: io.b3os/hacker-news
+    - id: io.b3os/slack
+
+routines:
+  - file: routines/gather-sources.yaml
+  - file: routines/publish-report.yaml
+
+sandboxes:
+  - name: hands
+    template: code-interpreter
+    vcpu: 1
+    memory_mib: 1024
+
+volumes:
+  dossiers:
+    size_gib: 2
+    description: SQLite dossier database, charts, and exported reports
+
+services:
+  - name: studio
+    description: Deep Research Studio web UI, SSE research orchestrator, SQLite FTS5 store, and B3IQ Head orchestrator.
+    build:
+      template: base
+      lockfiles: [requirements.txt]
+      install: python3 -m venv .venv && .venv/bin/pip install --no-cache-dir --prefer-binary -r requirements.txt
+      egress:
+        mode: allowlist
+        allow: [pypi.org, files.pythonhosted.org]
+      timeout_s: 900
+    command: [.venv/bin/uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1"]
+    mounts:
+      - { volume: dossiers, path: /data }
+    env:
+      DATA_DIR: /data
+      B3IQ_MODEL: b3os/default
+      PYTHONUNBUFFERED: "1"
+      B3IQ_PUBLISH: "on"
+      B3IQ_PUBLISH_ROUTINE: publish-report
+      B3IQ_PUBLIC_URL: https://deep-research.b3iq.app
+      SLACK_CHANNEL: C0000000000
+    ports:
+      - { port: 8000, access: public, first_byte_s: 95 }
+    readiness:
+      http: { port: 8000, path: /healthz }
+      timeout_s: 120
+    vcpu: 2
+    memory_mib: 2048
+    uses:
+      - model/b3os/default
+      - vision
+      - render
+      - pack/io.b3os/arxiv
+      - pack/io.b3os/wikipedia
+      - pack/io.b3os/hacker-news
+      - pack/io.b3os/slack
+      - routine/gather-sources
+      - routine/publish-report
+      - sandbox/hands
+    grant:
+      spend_cap_usd: 25
+    egress:
+      mode: deny
+    restart: on-failure
+    drain_s: 30

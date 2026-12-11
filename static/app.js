@@ -9,6 +9,10 @@ const state = {
   sourceFilter: "all",
   eventSource: null,
   pollTimer: null,
+  sseGraceTimer: null,
+  sseConnected: false,
+  openSeq: 0,
+  offline: false,
   searchQuery: "",
   searchTimer: null,
   config: null,
@@ -53,6 +57,7 @@ const els = {
   exportMenu: document.getElementById("dossier-export-menu"),
   btnCopyLink: document.getElementById("btn-copy-link"),
   btnCopyMd: document.getElementById("btn-copy-md"),
+  btnPrintPdf: document.getElementById("btn-print-pdf"),
   btnExportMd: document.getElementById("btn-export-md"),
   btnExportJson: document.getElementById("btn-export-json"),
   btnDelete: document.getElementById("btn-delete-dossier"),
@@ -60,11 +65,23 @@ const els = {
   tabEventsCount: document.getElementById("tab-events-count"),
   tabSourcesCount: document.getElementById("tab-sources-count"),
   renderStrip: document.getElementById("render-strip"),
+  reportToc: document.getElementById("report-toc"),
+  reportTocList: document.getElementById("report-toc-list"),
   inlineChartBox: document.getElementById("inline-chart-box"),
   reportProse: document.getElementById("report-prose"),
   citationsFooter: document.getElementById("citations-footer"),
   citationsCount: document.getElementById("citations-count"),
   citationsList: document.getElementById("citations-list"),
+  citationsUncitedWrap: document.getElementById("citations-uncited-wrap"),
+  btnToggleUncited: document.getElementById("btn-toggle-uncited"),
+  citationsUncitedList: document.getElementById("citations-uncited-list"),
+  followupSection: document.getElementById("followup-section"),
+  followupCount: document.getElementById("followup-count"),
+  followupList: document.getElementById("followup-list"),
+  followupForm: document.getElementById("followup-form"),
+  followupInput: document.getElementById("followup-input"),
+  btnFollowupSend: document.getElementById("btn-followup-send"),
+  btnFollowupLabel: document.getElementById("btn-followup-label"),
   timelineCountLabel: document.getElementById("timeline-count-label"),
   timelineFeed: document.getElementById("timeline-feed"),
   verifyContent: document.getElementById("verify-content"),
@@ -226,21 +243,65 @@ async function apiFetch(path, options = {}) {
   return data;
 }
 
+function syncConnectionStatus() {
+  if (!els.connectionStatus || !els.connectionLabel) return;
+  if (state.offline) {
+    els.connectionStatus.dataset.tone = "error";
+    els.connectionLabel.textContent = "Offline";
+    return;
+  }
+  const d = state.activeDossier;
+  if (d && (d.status === "running" || d.status === "queued")) {
+    els.connectionStatus.dataset.tone = "brand";
+    els.connectionLabel.textContent = "Running";
+    return;
+  }
+  if (d && d.status === "failed") {
+    els.connectionStatus.dataset.tone = "error";
+    els.connectionLabel.textContent = "Failed";
+    return;
+  }
+  if (state.config && state.config.demo_mode) {
+    els.connectionStatus.dataset.tone = "warning";
+    els.connectionLabel.textContent = "Demo";
+    return;
+  }
+  els.connectionStatus.dataset.tone = "live";
+  els.connectionLabel.textContent = "Ready";
+}
+
+function syncActiveDossierInSidebar() {
+  const d = state.activeDossier;
+  if (!d) return;
+  const idx = state.dossiers.findIndex((item) => item.id === d.id);
+  if (idx === -1) return;
+  const item = state.dossiers[idx];
+  const nextCount = Array.isArray(d.sources)
+    ? d.sources.length
+    : (typeof d.source_count === "number" ? d.source_count : item.source_count || 0);
+  const nextTitle = d.title || item.title;
+  const nextStatus = d.status || item.status;
+  if (
+    item.source_count !== nextCount ||
+    item.title !== nextTitle ||
+    item.status !== nextStatus
+  ) {
+    item.source_count = nextCount;
+    item.title = nextTitle;
+    item.status = nextStatus;
+    renderSidebarList();
+  }
+}
+
 async function loadConfig() {
   try {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
-    const isDemo = Boolean(cfg.demo_mode);
-    if (isDemo) {
-      els.connectionStatus.dataset.tone = "warning";
-      els.connectionLabel.textContent = "Demo";
-    } else {
-      els.connectionStatus.dataset.tone = "live";
-      els.connectionLabel.textContent = "Ready";
-    }
+    state.offline = false;
+    syncConnectionStatus();
   } catch {
-    els.connectionStatus.dataset.tone = "error";
-    els.connectionLabel.textContent = "Offline";
+    state.offline = true;
+    syncConnectionStatus();
   }
 }
 
@@ -270,6 +331,7 @@ function syncPrimaryCta(isDossierView) {
 }
 
 async function openDossier(id, { attachStream = true } = {}) {
+  const reqToken = ++state.openSeq;
   closeStream();
   closeExportMenu();
   state.activeId = id;
@@ -277,6 +339,9 @@ async function openDossier(id, { attachStream = true } = {}) {
   closeMobileSidebar();
   try {
     const dossier = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
+    if (reqToken !== state.openSeq || state.activeId !== id) {
+      return;
+    }
     state.activeDossier = dossier;
     els.composerView.hidden = true;
     els.dossierView.hidden = false;
@@ -289,14 +354,16 @@ async function openDossier(id, { attachStream = true } = {}) {
 
     if (attachStream && (dossier.status === "queued" || dossier.status === "running")) {
       const lastSeq = (dossier.events || []).reduce((m, e) => Math.max(m, e.seq || 0), 0);
-      attachSse(id, lastSeq);
+      attachSse(id, lastSeq, reqToken);
     }
   } catch (err) {
+    if (reqToken !== state.openSeq) return;
     toast(`Could not load dossier: ${err.message}`);
   }
 }
 
 function showComposer() {
+  state.openSeq++;
   closeStream();
   closeExportMenu();
   state.activeId = null;
@@ -305,6 +372,7 @@ function showComposer() {
   els.composerView.hidden = false;
   syncPrimaryCta(false);
   els.topbarTitle.textContent = "New brief";
+  syncConnectionStatus();
   try {
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
   } catch { /* ignore */ }
@@ -318,29 +386,105 @@ function closeExportMenu() {
 }
 
 // ------------------------------------------------------------------
-// SSE Live Stream + Polling Fallback
+// SSE Live Stream + Disconnected Polling Fallback
 // ------------------------------------------------------------------
-function closeStream() {
-  if (state.eventSource) {
-    state.eventSource.close();
-    state.eventSource = null;
-  }
+function stopPollFallback() {
   if (state.pollTimer) {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
 }
 
-function attachSse(id, afterSeq = 0) {
+function closeStream() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+  if (state.sseGraceTimer) {
+    clearTimeout(state.sseGraceTimer);
+    state.sseGraceTimer = null;
+  }
+  state.sseConnected = false;
+  stopPollFallback();
+}
+
+function dossierSnapshotSignature(d) {
+  if (!d) return "";
+  return [
+    d.id,
+    d.status,
+    d.updated_at || "",
+    (d.events || []).length,
+    (d.sources || []).length,
+    (d.verifications || []).length,
+    (d.renders || []).length,
+    (d.followups || []).length,
+    (d.report_markdown || "").length,
+  ].join("|");
+}
+
+function startPollFallback(id, reqToken) {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(async () => {
+    if (state.activeId !== id || state.openSeq !== reqToken) {
+      closeStream();
+      return;
+    }
+    if (state.sseConnected && state.eventSource && state.eventSource.readyState === EventSource.OPEN) {
+      stopPollFallback();
+      return;
+    }
+    try {
+      const latest = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
+      if (state.activeId !== id || state.openSeq !== reqToken) return;
+      const changed = dossierSnapshotSignature(latest) !== dossierSnapshotSignature(state.activeDossier);
+      state.activeDossier = latest;
+      if (changed) {
+        renderDossier();
+      } else {
+        syncConnectionStatus();
+        syncActiveDossierInSidebar();
+      }
+      if (["completed", "failed", "canceled"].includes(latest.status)) {
+        closeStream();
+        void loadDossiers();
+        if (latest.status === "completed") {
+          toast("Research dossier completed");
+        }
+      }
+    } catch {
+      // ignore transient poll errors while retrying
+    }
+  }, 1800);
+}
+
+function attachSse(id, afterSeq = 0, reqToken = state.openSeq) {
   closeStream();
   const url = `./api/research/${encodeURIComponent(id)}/stream?after_seq=${afterSeq}`;
   const es = new EventSource(url);
   state.eventSource = es;
+  state.sseConnected = false;
+
+  es.onopen = () => {
+    if (state.activeId !== id || state.openSeq !== reqToken) return;
+    state.sseConnected = true;
+    if (state.sseGraceTimer) {
+      clearTimeout(state.sseGraceTimer);
+      state.sseGraceTimer = null;
+    }
+    stopPollFallback();
+  };
 
   const eventTypes = ["plan", "source", "scrape", "code_verify", "section", "done", "error"];
   for (const type of eventTypes) {
     es.addEventListener(type, (e) => {
-      if (state.activeId !== id || !state.activeDossier) return;
+      if (state.activeId !== id || state.openSeq !== reqToken || !state.activeDossier) return;
+      state.sseConnected = true;
+      if (state.sseGraceTimer) {
+        clearTimeout(state.sseGraceTimer);
+        state.sseGraceTimer = null;
+      }
+      stopPollFallback();
       let evt;
       try {
         evt = JSON.parse(e.data);
@@ -352,36 +496,33 @@ function attachSse(id, afterSeq = 0) {
   }
 
   es.onerror = () => {
+    if (state.activeId !== id || state.openSeq !== reqToken) {
+      closeStream();
+      return;
+    }
+    state.sseConnected = false;
     if (
       state.activeDossier &&
       ["completed", "failed", "canceled"].includes(state.activeDossier.status)
     ) {
       closeStream();
-    }
-  };
-
-  // Lightweight polling fallback guarantees live updates behind SSE-buffering proxies.
-  state.pollTimer = setInterval(async () => {
-    if (state.activeId !== id) {
-      closeStream();
       return;
     }
-    try {
-      const latest = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
-      if (state.activeId !== id) return;
-      state.activeDossier = latest;
-      renderDossier();
-      if (["completed", "failed", "canceled"].includes(latest.status)) {
-        closeStream();
-        void loadDossiers();
-        if (latest.status === "completed") {
-          toast("Research dossier completed");
-        }
-      }
-    } catch {
-      // ignore transient poll errors while SSE is active
+    // Only poll when SSE is disconnected or failed to connect
+    startPollFallback(id, reqToken);
+  };
+
+  // Start fallback polling only if SSE fails to open within 3s (e.g. buffering proxy)
+  state.sseGraceTimer = setTimeout(() => {
+    state.sseGraceTimer = null;
+    if (
+      state.activeId === id &&
+      state.openSeq === reqToken &&
+      (!state.sseConnected || !state.eventSource || state.eventSource.readyState !== EventSource.OPEN)
+    ) {
+      startPollFallback(id, reqToken);
     }
-  }, 1200);
+  }, 3000);
 }
 
 function handleLiveEvent(evt) {
@@ -412,6 +553,12 @@ function handleLiveEvent(evt) {
         scraped: false,
       });
       d.source_count = d.sources.length;
+    }
+  } else if (evt.type === "scrape" && p.phase === "page" && p.citation_index) {
+    const src = (d.sources || []).find((s) => s.citation_index === p.citation_index);
+    if (src) {
+      src.scraped = true;
+      if (p.tier) src.scrape_tier = p.tier;
     }
   } else if (evt.type === "section" && p.markdown) {
     const existing = d.report_markdown || "";
@@ -619,22 +766,93 @@ function renderDossier() {
   els.metricSources.textContent = String(sources.length);
   els.metricCoverage.textContent = sources.length ? `${coverage}%` : "—";
   if (verifs.length) {
-    els.metricSandbox.textContent = verifs[0].error ? "Failed" : "Verified";
+    els.metricSandbox.textContent = verifs[0].error
+      ? "Failed"
+      : String(verifs[0].sandbox_id || "").startsWith("local-")
+        ? "Local"
+        : "Verified";
   } else {
-    els.metricSandbox.textContent = d.verify_with_code ? (d.status === "running" ? "Pending" : "Skipped") : "Off";
+    els.metricSandbox.textContent = d.verify_with_code
+      ? (d.status === "running" || d.status === "queued" ? "Pending" : "Skipped")
+      : "Off";
   }
-  els.metricElapsed.textContent = elapsedSec ? `${elapsedSec} s` : (d.status === "running" ? "Live…" : "—");
+  els.metricElapsed.textContent = elapsedSec
+    ? `${elapsedSec} s`
+    : (d.status === "running" || d.status === "queued" ? "Live…" : "—");
 
   els.tabEventsCount.textContent = String((d.events || []).length);
   els.tabSourcesCount.textContent = String(sources.length);
 
+  syncConnectionStatus();
+  syncActiveDossierInSidebar();
+
   renderBriefingStrip(d);
   renderInlineChart(d);
   renderReportProse(d);
-  renderCitationsFooter(sources);
+  renderCitationsFooter(sources, d);
+  renderFollowups(d);
   renderTimeline(d.events || []);
   renderVerification(verifs, d);
   renderSourcesTab(sources);
+}
+
+function classifyRenderArtifact(render) {
+  const ct = String(render?.content_type || "").toLowerCase();
+  const url = String(render?.artifact_url || "");
+  const mode = String(render?.mode || "").toLowerCase();
+  if (ct.startsWith("video/") || (mode === "video" && /\.(mp4|webm)(\?|$)/i.test(url))) {
+    return { kind: "video", label: "Open Video" };
+  }
+  if (ct === "image/gif" || /\.gif(\?|$)/i.test(url)) {
+    return { kind: "image", label: "Open GIF" };
+  }
+  if (ct.startsWith("image/") || /\.(png|jpe?g|webp)(\?|$)/i.test(url)) {
+    const label =
+      ct === "image/jpeg" || /\.jpe?g(\?|$)/i.test(url)
+        ? "Open JPG"
+        : ct === "image/webp" || /\.webp(\?|$)/i.test(url)
+          ? "Open WebP"
+          : "Open PNG";
+    return { kind: "image", label };
+  }
+  if (ct.includes("text/html") || /\/briefing(\?|$)/i.test(url)) {
+    return { kind: "html", label: "Open HTML" };
+  }
+  if (mode === "video") {
+    return { kind: "video", label: "Open Video" };
+  }
+  return { kind: "other", label: "Open Artifact" };
+}
+
+function buildRenderExpiredFallback(d, message) {
+  const well = document.createElement("div");
+  well.className = "b3-well";
+  const note = document.createElement("div");
+  note.textContent = message;
+  const actions = document.createElement("div");
+  actions.className = "render-fallback-actions";
+
+  const htmlBtn = document.createElement("a");
+  htmlBtn.className = "b3-btn b3-btn-raised";
+  htmlBtn.dataset.size = "xs";
+  htmlBtn.href = `./dossiers/${encodeURIComponent(d.id)}/briefing`;
+  htmlBtn.target = "_blank";
+  htmlBtn.rel = "noopener noreferrer";
+  htmlBtn.textContent = "Open live HTML briefing";
+  actions.appendChild(htmlBtn);
+
+  if (els.btnRenderCard) {
+    const rerenderBtn = document.createElement("button");
+    rerenderBtn.type = "button";
+    rerenderBtn.className = "b3-btn b3-btn-quiet";
+    rerenderBtn.dataset.size = "xs";
+    rerenderBtn.textContent = "Re-render PNG";
+    rerenderBtn.addEventListener("click", () => els.btnRenderCard.click());
+    actions.appendChild(rerenderBtn);
+  }
+
+  well.append(note, actions);
+  return well;
 }
 
 function renderBriefingStrip(d) {
@@ -645,6 +863,9 @@ function renderBriefingStrip(d) {
     return;
   }
   const latest = renders[0];
+  const artifactInfo = classifyRenderArtifact(latest);
+  const briefingHref = `./dossiers/${encodeURIComponent(d.id)}/briefing`;
+
   els.renderStrip.hidden = false;
   els.renderStrip.replaceChildren();
 
@@ -653,7 +874,8 @@ function renderBriefingStrip(d) {
 
   const title = document.createElement("span");
   title.className = "panel-title";
-  title.textContent = "Executive briefing card";
+  title.textContent =
+    latest.mode === "video" ? "Executive briefing video" : "Executive briefing card";
 
   const links = document.createElement("div");
   links.style.display = "flex";
@@ -662,34 +884,65 @@ function renderBriefingStrip(d) {
   const htmlLink = document.createElement("a");
   htmlLink.className = "b3-btn b3-btn-raised";
   htmlLink.dataset.size = "xs";
-  htmlLink.href = `./dossiers/${encodeURIComponent(d.id)}/briefing`;
+  htmlLink.href = briefingHref;
   htmlLink.target = "_blank";
   htmlLink.rel = "noopener noreferrer";
   htmlLink.textContent = "Open HTML";
   links.appendChild(htmlLink);
 
-  if (latest.artifact_url) {
+  if (latest.artifact_url && artifactInfo.kind !== "html") {
     const artLink = document.createElement("a");
     artLink.className = "b3-btn b3-btn-raised";
     artLink.dataset.size = "xs";
-    artLink.href = latest.artifact_url;
+    artLink.href = safeUrl(latest.artifact_url);
     artLink.target = "_blank";
     artLink.rel = "noopener noreferrer";
-    artLink.textContent = "Open PNG";
+    artLink.textContent = artifactInfo.label;
     links.appendChild(artLink);
   }
 
   head.append(title, links);
   els.renderStrip.appendChild(head);
 
-  if (latest.artifact_url && (latest.content_type || "").startsWith("image/")) {
+  if (latest.artifact_url && artifactInfo.kind === "image") {
     const body = document.createElement("div");
     body.className = "render-strip-body";
     const img = document.createElement("img");
     img.className = "render-preview-img b3-media-frame";
-    img.src = latest.artifact_url;
+    img.src = safeUrl(latest.artifact_url);
     img.alt = `Rendered executive briefing card for ${d.title}`;
+    img.addEventListener("error", () => {
+      body.replaceChildren(
+        buildRenderExpiredFallback(
+          d,
+          "Rendered briefing image link has expired or could not be loaded."
+        )
+      );
+    });
     body.appendChild(img);
+    els.renderStrip.appendChild(body);
+  } else if (latest.artifact_url && artifactInfo.kind === "video") {
+    const body = document.createElement("div");
+    body.className = "render-strip-body";
+    const video = document.createElement("video");
+    video.className = "render-preview-img b3-media-frame";
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.src = safeUrl(latest.artifact_url);
+    const posterUrl = latest.metadata && latest.metadata.poster_url;
+    if (posterUrl) {
+      video.poster = safeUrl(posterUrl);
+    }
+    video.addEventListener("error", () => {
+      body.replaceChildren(
+        buildRenderExpiredFallback(
+          d,
+          "Rendered briefing video link has expired or could not be loaded."
+        )
+      );
+    });
+    body.appendChild(video);
     els.renderStrip.appendChild(body);
   }
 }
@@ -1046,6 +1299,10 @@ function stripLeadingH1(md) {
 
 function renderReportProse(d) {
   els.reportProse.replaceChildren();
+  if (els.reportToc) {
+    els.reportToc.hidden = true;
+    els.reportTocList.replaceChildren();
+  }
   if (!d.report_markdown) {
     const p = document.createElement("p");
     p.textContent =
@@ -1058,49 +1315,168 @@ function renderReportProse(d) {
     return;
   }
   const cleanedMd = normalizeCitationSpacing(stripLeadingH1(d.report_markdown));
-  const frag = renderMarkdownToDom(cleanedMd, (idx) => jumpToCitation(idx));
+  const headings = [];
+  const frag = renderMarkdownToDom(cleanedMd, (idx) => jumpToCitation(idx), headings);
   els.reportProse.appendChild(frag);
+  if (els.reportToc && headings.length >= 2) {
+    for (const h of headings) {
+      const li = document.createElement("li");
+      li.className = "toc-item";
+      li.dataset.level = String(h.level);
+      const a = document.createElement("a");
+      a.href = `#${h.id}`;
+      a.textContent = h.text;
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        const target = document.getElementById(h.id);
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      li.appendChild(a);
+      els.reportTocList.appendChild(li);
+    }
+    els.reportToc.hidden = false;
+  }
 }
 
-function renderCitationsFooter(sources) {
+function makeCitationRow(s) {
+  const li = document.createElement("li");
+  li.className = "citation-row";
+  li.id = `citation-${s.citation_index}`;
+
+  const idx = document.createElement("span");
+  idx.className = "citation-idx tabular-nums";
+  idx.textContent = `[${s.citation_index}]`;
+
+  const prov = makePill(providerLabel(s.provider), { tone: "quiet" });
+
+  const link = document.createElement("a");
+  link.href = safeUrl(s.url);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = s.title || s.url;
+
+  li.append(idx, prov, link);
+  return li;
+}
+
+function renderCitationsFooter(sources, dossier = state.activeDossier) {
   if (!sources.length) {
     els.citationsFooter.hidden = true;
     return;
   }
   els.citationsFooter.hidden = false;
-  els.citationsCount.textContent = `${sources.length} ${sources.length === 1 ? "source" : "sources"}`;
   els.citationsList.replaceChildren();
-  for (const s of sources) {
-    const li = document.createElement("li");
-    li.className = "citation-row";
-    li.id = `citation-${s.citation_index}`;
+  if (els.citationsUncitedList) els.citationsUncitedList.replaceChildren();
+  if (els.citationsUncitedWrap) els.citationsUncitedWrap.hidden = true;
 
-    const idx = document.createElement("span");
-    idx.className = "citation-idx tabular-nums";
-    idx.textContent = `[${s.citation_index}]`;
+  const citedRaw = dossier?.citation_stats?.cited_indices;
+  const citedSet = Array.isArray(citedRaw) && citedRaw.length
+    ? new Set(citedRaw.map((n) => Number(n)))
+    : null;
 
-    const prov = makePill(providerLabel(s.provider), { tone: "quiet" });
+  const primarySources = citedSet
+    ? sources.filter((s) => citedSet.has(Number(s.citation_index)))
+    : sources;
+  const uncitedSources = citedSet
+    ? sources.filter((s) => !citedSet.has(Number(s.citation_index)))
+    : [];
 
-    const link = document.createElement("a");
-    link.href = safeUrl(s.url);
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = s.title || s.url;
+  const shown = primarySources.length ? primarySources : sources;
+  const hiddenRest = primarySources.length ? uncitedSources : [];
 
-    li.append(idx, prov, link);
-    els.citationsList.appendChild(li);
+  els.citationsCount.textContent = hiddenRest.length
+    ? `${shown.length} cited · ${sources.length} total`
+    : `${sources.length} ${sources.length === 1 ? "source" : "sources"}`;
+
+  for (const s of shown) {
+    els.citationsList.appendChild(makeCitationRow(s));
+  }
+
+  if (hiddenRest.length && els.citationsUncitedWrap && els.btnToggleUncited && els.citationsUncitedList) {
+    for (const s of hiddenRest) {
+      els.citationsUncitedList.appendChild(makeCitationRow(s));
+    }
+    els.citationsUncitedList.hidden = true;
+    els.btnToggleUncited.setAttribute("aria-expanded", "false");
+    els.btnToggleUncited.textContent = `Show ${hiddenRest.length} not cited`;
+    els.citationsUncitedWrap.hidden = false;
+  }
+}
+
+function renderFollowups(d) {
+  if (!els.followupSection || !els.followupList) return;
+  const hasReport = Boolean(d && String(d.report_markdown || "").trim());
+  if (!hasReport) {
+    els.followupSection.hidden = true;
+    return;
+  }
+  els.followupSection.hidden = false;
+  const turns = Array.isArray(d.followups) ? d.followups : [];
+  els.followupCount.textContent = turns.length
+    ? `${turns.length} ${turns.length === 1 ? "answer" : "answers"}`
+    : "Ask about this report";
+  els.followupList.replaceChildren();
+  for (const turn of turns) {
+    const item = document.createElement("div");
+    item.className = "followup-turn";
+    const qEl = document.createElement("div");
+    qEl.className = "followup-q";
+    qEl.textContent = turn.question || "";
+    const aEl = document.createElement("div");
+    aEl.className = "followup-a";
+    aEl.appendChild(
+      renderMarkdownToDom(normalizeCitationSpacing(turn.answer_markdown || ""), (idx) =>
+        jumpToCitation(idx)
+      )
+    );
+    item.append(qEl, aEl);
+    els.followupList.appendChild(item);
   }
 }
 
 function jumpToCitation(idx) {
   const row = document.getElementById(`citation-${idx}`);
   if (!row) return;
+  if (els.citationsUncitedList && els.citationsUncitedList.contains(row) && els.citationsUncitedList.hidden) {
+    els.citationsUncitedList.hidden = false;
+    if (els.btnToggleUncited) {
+      els.btnToggleUncited.setAttribute("aria-expanded", "true");
+      const count = els.citationsUncitedList.children.length;
+      els.btnToggleUncited.textContent = `Hide ${count} not cited`;
+    }
+  }
   row.scrollIntoView({ behavior: "smooth", block: "center" });
   row.classList.add("highlight");
   setTimeout(() => row.classList.remove("highlight"), 1800);
 }
 
+function captureOpenDetails(container) {
+  const openKeys = new Set();
+  if (!container) return openKeys;
+  container.querySelectorAll("details[open][data-detail-key]").forEach((el) => {
+    openKeys.add(el.dataset.detailKey);
+  });
+  return openKeys;
+}
+
+function formatVerificationError(err) {
+  if (!err) return { title: "Verification error", detail: "" };
+  if (typeof err === "string") return { title: "Verification error", detail: err };
+  const titleParts = [];
+  if (err.code || err.name) titleParts.push(String(err.code || err.name));
+  if (err.status) titleParts.push(`(${err.status})`);
+  if (err.endpoint) titleParts.push(`· ${err.endpoint}`);
+  const title = titleParts.length ? titleParts.join(" ") : "Verification error";
+  const tb = Array.isArray(err.traceback) ? err.traceback.join("\n") : err.traceback || "";
+  const detail = String(
+    err.detail || err.message || err.value || tb || "Sandbox execution did not complete."
+  );
+  return { title, detail };
+}
+
 function renderTimeline(events) {
+  const dossierKey = state.activeId || "dossier";
+  const openDetails = captureOpenDetails(els.timelineFeed);
   els.timelineCountLabel.textContent = `${events.length} ${events.length === 1 ? "event" : "events"}`;
   els.timelineFeed.replaceChildren();
   if (!events.length) {
@@ -1137,6 +1513,9 @@ function renderTimeline(events) {
 
     const details = document.createElement("details");
     details.className = "event-details";
+    const detKey = `${dossierKey}:event-${evt.seq}`;
+    details.dataset.detailKey = detKey;
+    if (openDetails.has(detKey)) details.open = true;
     const summary = document.createElement("summary");
     summary.textContent = "Inspect payload";
     const pre = document.createElement("pre");
@@ -1149,6 +1528,8 @@ function renderTimeline(events) {
 }
 
 function renderVerification(verifs, dossier = state.activeDossier) {
+  const dossierKey = (dossier && dossier.id) || state.activeId || "dossier";
+  const openDetails = captureOpenDetails(els.verifyContent);
   els.verifyContent.replaceChildren();
   if (!verifs.length) {
     const well = document.createElement("div");
@@ -1157,7 +1538,8 @@ function renderVerification(verifs, dossier = state.activeDossier) {
     els.verifyContent.appendChild(well);
     return;
   }
-  for (const v of verifs) {
+  verifs.forEach((v, idx) => {
+    const isLocalFallback = String(v.sandbox_id || "").startsWith("local-");
     const box = document.createElement("div");
     box.className = "b3-card verify-box";
     box.dataset.kind = "box";
@@ -1167,11 +1549,16 @@ function renderVerification(verifs, dossier = state.activeDossier) {
 
     const title = document.createElement("span");
     title.className = "panel-title";
-    title.textContent = "Isolated Python verification";
+    title.textContent = isLocalFallback
+      ? "Deterministic corpus verification (local fallback)"
+      : "Isolated Python verification";
 
     const statusPill = v.error
       ? makePill("Execution failed", { tone: "error", icon: "alert" })
-      : makePill(`Verified · ${Math.round(v.duration_ms || 0)} ms`, { tone: "success", icon: "check" });
+      : makePill(
+          `${isLocalFallback ? "Verified (local)" : "Verified"} · ${Math.round(v.duration_ms || 0)} ms`,
+          { tone: "success", icon: "check" }
+        );
 
     head.append(title, statusPill);
     box.appendChild(head);
@@ -1181,11 +1568,18 @@ function renderVerification(verifs, dossier = state.activeDossier) {
 
     const meta = document.createElement("div");
     meta.className = "verify-meta";
-    meta.append(
-      makePill("code-interpreter", { tone: "quiet" }),
-      makePill("Egress denied", { tone: "quiet" }),
-      makePill("Zero secrets", { tone: "quiet" })
-    );
+    if (isLocalFallback) {
+      meta.append(
+        makePill("Local deterministic fallback", { tone: "warning" }),
+        makePill("Remote sandbox at capacity", { tone: "quiet" })
+      );
+    } else {
+      meta.append(
+        makePill("code-interpreter", { tone: "quiet" }),
+        makePill("Egress denied", { tone: "quiet" }),
+        makePill("Zero secrets", { tone: "quiet" })
+      );
+    }
     if (v.sandbox_id) {
       meta.appendChild(makePill(v.sandbox_id, { tone: "quiet" }));
     }
@@ -1210,15 +1604,25 @@ function renderVerification(verifs, dossier = state.activeDossier) {
     }
 
     if (v.error) {
+      const formatted = formatVerificationError(v.error);
       const errDiv = document.createElement("div");
       errDiv.className = "error-banner";
-      errDiv.textContent = JSON.stringify(v.error);
+      const errTitle = document.createElement("div");
+      errTitle.className = "error-title";
+      errTitle.textContent = formatted.title;
+      const errDetail = document.createElement("div");
+      errDetail.className = "error-detail";
+      errDetail.textContent = formatted.detail;
+      errDiv.append(errTitle, errDetail);
       body.appendChild(errDiv);
     }
 
     if (v.code) {
       const det = document.createElement("details");
       det.className = "event-details";
+      const detKey = `${dossierKey}:verify-${v.id ?? idx}`;
+      det.dataset.detailKey = detKey;
+      if (openDetails.has(detKey)) det.open = true;
       const s = document.createElement("summary");
       s.textContent = "View executed Python script";
       const pre = document.createElement("pre");
@@ -1230,10 +1634,12 @@ function renderVerification(verifs, dossier = state.activeDossier) {
 
     box.appendChild(body);
     els.verifyContent.appendChild(box);
-  }
+  });
 }
 
 function renderSourcesTab(sources) {
+  const dossierKey = state.activeId || "dossier";
+  const openDetails = captureOpenDetails(els.sourcesGrid);
   const providers = ["all", ...new Set(sources.map((s) => s.provider || "web"))];
   els.sourceFilters.replaceChildren();
   els.sourceFilters.hidden = providers.length <= 2;
@@ -1304,6 +1710,9 @@ function renderSourcesTab(sources) {
     if (s.content_markdown && s.content_markdown.length > (s.snippet || "").length + 40) {
       const det = document.createElement("details");
       det.className = "event-details";
+      const detKey = `${dossierKey}:source-${s.citation_index}`;
+      det.dataset.detailKey = detKey;
+      if (openDetails.has(detKey)) det.open = true;
       const sum = document.createElement("summary");
       sum.textContent = `Read captured evidence (${s.content_markdown.length.toLocaleString()} chars)`;
       const pre = document.createElement("pre");
@@ -1388,9 +1797,10 @@ function parseSafeSvg(svgString) {
   }
 }
 
-function renderMarkdownToDom(md, onCitationClick) {
+function renderMarkdownToDom(md, onCitationClick, headingsOut = null) {
   const frag = document.createDocumentFragment();
   const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  const seenSlugs = new Map();
   let i = 0;
 
   while (i < lines.length) {
@@ -1421,8 +1831,20 @@ function renderMarkdownToDom(md, onCitationClick) {
     const hMatch = line.match(/^(#{1,3})\s+(.*)$/);
     if (hMatch) {
       const level = hMatch[1].length;
+      const headingText = hMatch[2].trim();
       const h = document.createElement(`h${level}`);
-      appendInline(h, hMatch[2].trim(), onCitationClick);
+      if (headingsOut && level >= 2) {
+        const baseSlug = headingText
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || `section-${headingsOut.length + 1}`;
+        const n = (seenSlugs.get(baseSlug) || 0) + 1;
+        seenSlugs.set(baseSlug, n);
+        const hid = `sec-${baseSlug}${n > 1 ? `-${n}` : ""}`;
+        h.id = hid;
+        headingsOut.push({ id: hid, level, text: headingText.replace(/\[\d+\]/g, "").trim() });
+      }
+      appendInline(h, headingText, onCitationClick);
       frag.appendChild(h);
       i++;
       continue;
@@ -1586,7 +2008,19 @@ function summarizeEvent(evt) {
       if (p.phase === "completed") return `Completed ${p.scraped_count}/${p.attempted} pages via ${p.method}`;
       return `Running ${p.method} on ${p.url_count || 0} URLs`;
     case "code_verify":
-      if (p.phase === "executed") return `Sandbox ${p.sandbox_id} finished in ${Math.round(p.duration_ms || 0)} ms`;
+      if (p.phase === "fallback_local") {
+        return p.note || "Remote sandbox at capacity (429); running local deterministic verification";
+      }
+      if (p.phase === "executed") {
+        if (p.fallback) {
+          return `Local deterministic verification finished in ${Math.round(p.duration_ms || 0)} ms`;
+        }
+        return `Sandbox ${p.sandbox_id} finished in ${Math.round(p.duration_ms || 0)} ms`;
+      }
+      if (p.phase === "failed") {
+        const err = formatVerificationError(p.error);
+        return `Sandbox verification failed: ${err.title} — ${err.detail}`;
+      }
       if (p.phase === "destroyed") return `Tore down ephemeral sandbox ${p.sandbox_id}`;
       return `Sandbox verification (${p.phase || "running"})`;
     case "section":
@@ -1744,13 +2178,79 @@ els.btnCopyMd.addEventListener("click", async () => {
   if (!state.activeDossier) return;
   try {
     const res = await fetch(`./api/dossiers/${encodeURIComponent(state.activeDossier.id)}/export.md`);
+    if (!res.ok) {
+      let detail = `Export failed (${res.status})`;
+      const errText = await res.text();
+      try {
+        const parsed = errText ? JSON.parse(errText) : {};
+        detail = parsed?.error?.detail || parsed?.detail || detail;
+      } catch {
+        if (errText) detail = errText.slice(0, 160);
+      }
+      toast(`Could not copy Markdown: ${detail}`);
+      return;
+    }
     const md = await res.text();
     await navigator.clipboard.writeText(md);
     toast("Copied dossier Markdown to clipboard");
-  } catch {
-    toast("Clipboard copy unavailable in this browser context");
+  } catch (err) {
+    toast(`Could not copy Markdown: ${err?.message || "Clipboard copy unavailable"}`);
   }
 });
+
+if (els.btnPrintPdf) {
+  els.btnPrintPdf.addEventListener("click", () => {
+    closeExportMenu();
+    setActiveTab("report");
+    window.print();
+  });
+}
+
+if (els.btnToggleUncited && els.citationsUncitedList) {
+  els.btnToggleUncited.addEventListener("click", () => {
+    const opening = els.citationsUncitedList.hidden;
+    els.citationsUncitedList.hidden = !opening;
+    els.btnToggleUncited.setAttribute("aria-expanded", String(opening));
+    const count = els.citationsUncitedList.children.length;
+    els.btnToggleUncited.textContent = opening
+      ? `Hide ${count} not cited`
+      : `Show ${count} not cited`;
+  });
+}
+
+if (els.followupForm && els.followupInput) {
+  els.followupForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const d = state.activeDossier;
+    if (!d) return;
+    const question = els.followupInput.value.trim();
+    if (question.length < 2) return;
+    els.btnFollowupSend.disabled = true;
+    els.followupInput.disabled = true;
+    els.btnFollowupLabel.textContent = "Thinking…";
+    try {
+      const turn = await apiFetch(
+        `./api/dossiers/${encodeURIComponent(d.id)}/followups`,
+        {
+          method: "POST",
+          body: JSON.stringify({ question }),
+        }
+      );
+      d.followups = [...(d.followups || []), turn];
+      els.followupInput.value = "";
+      renderFollowups(d);
+      const lastTurn = els.followupList.lastElementChild;
+      if (lastTurn) lastTurn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (err) {
+      toast(`Follow-up failed: ${err.message}`);
+    } finally {
+      els.btnFollowupSend.disabled = false;
+      els.followupInput.disabled = false;
+      els.btnFollowupLabel.textContent = "Ask";
+      els.followupInput.focus();
+    }
+  });
+}
 
 els.btnRenderCard.addEventListener("click", async () => {
   if (!state.activeDossier) return;
@@ -1817,7 +2317,7 @@ async function boot() {
   const hashMatch = window.location.hash.match(/^#dossier=([^&]+)/);
   const hashId = hashMatch ? decodeURIComponent(hashMatch[1]) : null;
   if (hashId && dossiers.some((d) => d.id === hashId)) {
-    await openDossier(hashId, { attachStream: false });
+    await openDossier(hashId, { attachStream: true });
     return;
   }
   const latestCompleted = dossiers.find((d) => d.status === "completed");

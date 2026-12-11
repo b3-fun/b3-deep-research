@@ -34,14 +34,25 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
     verifications = dossier.get("verifications") or []
     if verifications:
         v = verifications[0]
+        is_local_fallback = str(v.get("sandbox_id") or "").startswith("local-")
+        heading = (
+            "## Deterministic Corpus Verification (Local Fallback)"
+            if is_local_fallback
+            else "## Isolated Sandbox Verification (`code-interpreter`)"
+        )
+        policy_line = (
+            "- **Execution Mode:** Local deterministic corpus audit (remote sandbox at concurrency limit)"
+            if is_local_fallback
+            else "- **Egress Policy:** `deny` (zero secrets, zero B3IQ grant)"
+        )
         lines.extend(
             [
                 "---",
                 "",
-                "## Isolated Sandbox Verification (`code-interpreter`)",
+                heading,
                 "",
                 f"- **Sandbox ID:** `{v.get('sandbox_id') or 'ephemeral'}`",
-                f"- **Egress Policy:** `deny` (zero secrets, zero B3IQ grant)",
+                policy_line,
                 f"- **Execution Duration:** {round(v.get('duration_ms') or 0)} ms",
                 "",
             ]
@@ -50,6 +61,15 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
             lines.extend(["### Verification Output", "", "```text", v["stdout"].strip(), "```", ""])
         if v.get("code"):
             lines.extend(["### Executed Python", "", "```python", v["code"].strip(), "```", ""])
+
+    followups = dossier.get("followups") or []
+    if followups:
+        lines.extend(["---", "", "## Follow-up Q&A", ""])
+        for turn in followups:
+            lines.append(f"### Q: {turn['question']}")
+            lines.append("")
+            lines.append(normalize_citation_spacing(turn.get("answer_markdown") or "").strip())
+            lines.append("")
 
     sources = dossier.get("sources") or []
     if sources:
@@ -107,7 +127,14 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
             f'<li><span class="cit">[{idx}]</span><span class="prov">{prov}</span><span class="stitle">{stitle}</span></li>'
         )
     sources_html = "".join(source_rows) or '<li class="muted">No sources captured</li>'
-    verif_badge = "SANDBOX VERIFIED" if verifications and not verifications[0].get("error") else "MULTI-SOURCE"
+    if verifications and not verifications[0].get("error"):
+        verif_badge = (
+            "CORPUS VERIFIED"
+            if str(verifications[0].get("sandbox_id") or "").startswith("local-")
+            else "SANDBOX VERIFIED"
+        )
+    else:
+        verif_badge = "MULTI-SOURCE"
 
     return f"""<!DOCTYPE html>
 <html lang="en">

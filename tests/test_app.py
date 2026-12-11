@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -9,10 +10,18 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.b3iq_client import B3IQClient, B3IQError, parse_retry_after
+from app.config import Settings, load_settings, sanitize_api_key
+from app.db import DossierStore
 from app.main import create_app
 from app.parser import audit_citations, extract_chart_svg, normalize_citation_spacing, parse_arxiv_output, sanitize_svg
-from app.researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
+from app.researcher import (
+    build_evidence_distribution_svg,
+    canonicalize_url,
+    deduplicate_sources,
+    is_degenerate_chart_svg,
+    titles_are_near_duplicate,
+)
 
 ARXIV_ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -39,14 +48,19 @@ class MockB3IQGateway:
         fail_all: bool = False,
         routine_404: bool = False,
         run_code_500: bool = False,
+        sandbox_429: bool = False,
+        video_poll_steps: int = 1,
     ) -> None:
         self.fail_all = fail_all
         self.routine_404 = routine_404
         self.run_code_500 = run_code_500
+        self.sandbox_429 = sandbox_429
+        self.video_poll_steps = video_poll_steps
         self.calls: list[dict[str, Any]] = []
         self.created_sandboxes: list[dict[str, Any]] = []
         self.deleted_sandboxes: list[str] = []
         self.infer_count = 0
+        self.video_poll_count = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -266,6 +280,17 @@ class MockB3IQGateway:
             )
 
         if path == "/v1/sandboxes" and request.method == "POST":
+            if self.sandbox_429:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "0"},
+                    json={
+                        "error": {
+                            "code": "concurrency_limited",
+                            "message": "Maximum concurrent sandboxes reached for org",
+                        }
+                    },
+                )
             self.created_sandboxes.append(body_json)
             return httpx.Response(
                 201,
@@ -307,7 +332,7 @@ class MockB3IQGateway:
             self.deleted_sandboxes.append(sbx_id)
             return httpx.Response(204)
 
-        if path == "/v1/render/videos":
+        if path == "/v1/render/videos" and request.method == "POST":
             return httpx.Response(
                 202,
                 json={
@@ -316,6 +341,59 @@ class MockB3IQGateway:
                     "status": "queued",
                     "poster_url": "https://usercontent.b3os.org/a/test/poster.png",
                     "source": (body_json or {}).get("source", {}),
+                },
+            )
+
+        if path.startswith("/v1/render/videos/") and request.method == "GET":
+            self.video_poll_count += 1
+            vid_id = path.split("/")[-1]
+            if self.video_poll_count < self.video_poll_steps:
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": vid_id,
+                        "object": "video",
+                        "status": "running",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": vid_id,
+                    "object": "video",
+                    "status": "succeeded",
+                    "artifacts": [
+                        {
+                            "id": "art_poster_01",
+                            "object": "artifact",
+                            "kind": "poster",
+                            "content_type": "image/png",
+                            "width": 1200,
+                            "height": 675,
+                            "url": "https://usercontent.b3os.org/a/test/poster.png",
+                            "url_expires_at": "2027-02-01T00:00:00Z",
+                        },
+                        {
+                            "id": "art_mp4_01",
+                            "object": "artifact",
+                            "kind": "mp4",
+                            "content_type": "video/mp4",
+                            "width": 1200,
+                            "height": 675,
+                            "url": "https://usercontent.b3os.org/a/test/briefing.mp4",
+                            "url_expires_at": "2027-02-01T00:00:00Z",
+                        },
+                        {
+                            "id": "art_gif_01",
+                            "object": "artifact",
+                            "kind": "gif",
+                            "content_type": "image/gif",
+                            "width": 1200,
+                            "height": 675,
+                            "url": "https://usercontent.b3os.org/a/test/briefing.gif",
+                            "url_expires_at": "2027-02-01T00:00:00Z",
+                        },
+                    ],
                 },
             )
 
@@ -348,17 +426,24 @@ class MockB3IQGateway:
         return httpx.Response(404, json={"code": "not_found", "detail": f"Unmocked route: {path}"})
 
 
-def make_settings(tmp_path: Path, *, demo_mode: bool = False) -> Settings:
+def make_settings(
+    tmp_path: Path,
+    *,
+    demo_mode: bool = False,
+    api_key: str | None = None,
+    retry_base_delay_s: float = 0.005,
+) -> Settings:
     return Settings(
         app_name="b3-deep-research",
         b3iq_api_url="http://127.0.0.1:7700",
-        b3iq_api_key=None,
+        b3iq_api_key=api_key,
         b3iq_model="b3os/default",
         b3iq_sandbox_id="sbx_head_01",
         data_dir=tmp_path,
         db_path=tmp_path / "research.db",
         demo_mode=demo_mode,
         max_concurrent_runs=2,
+        retry_base_delay_s=retry_base_delay_s,
     )
 
 
@@ -411,7 +496,11 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
         assert index.status_code == 200
         assert index.headers["cache-control"] == "private, no-cache"
         html = index.text
+        assert 'rel="icon"' in html
         assert './b3iq-ui.css' in html
+
+        fav = client.get("/favicon.ico")
+        assert fav.status_code in {200, 204}
         assert './styles.css' in html
         assert './app.js' in html
         assert 'class="topbar-inner"' in html
@@ -436,6 +525,12 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
         assert js.status_code == 200
         assert "./api/" in js.text
         assert "normalizeCitationSpacing" in js.text
+        assert "syncConnectionStatus" in js.text
+        assert "syncActiveDossierInSidebar" in js.text
+        assert "captureOpenDetails" in js.text
+        assert "classifyRenderArtifact" in js.text
+        assert "formatVerificationError" in js.text
+        assert "openDossier(hashId, { attachStream: true })" in js.text
         assert js.headers["cache-control"] == "private, no-cache"
 
         for font_path in ("/manrope.woff2", "/geist-mono.woff2"):
@@ -681,8 +776,12 @@ def test_explicit_demo_mode_preview(tmp_path: Path) -> None:
 
 
 def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path: Path) -> None:
-    gw = MockB3IQGateway(routine_404=True, run_code_500=True)
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    gw = MockB3IQGateway(routine_404=True, run_code_500=True, video_poll_steps=2)
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_video_poll_interval_s=0.005,
+    )
     with TestClient(app) as client:
         resp = client.post(
             "/api/research",
@@ -703,19 +802,472 @@ def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path:
         assert gw.deleted_sandboxes == ["sbx_01handsmock00000000000000"]
         assert dossier["verifications"][0]["error"]["code"] == "kernel_crash"
 
-        # Video render uses live B3IQ Render VideoCreateRequest contract
-        vid = client.post(f"/api/dossiers/{dossier_id}/render", json={"mode": "video"})
+        # Video render polls get_render_video to completion and extracts mp4/poster/url_expires_at
+        vid = client.post(
+            f"/api/dossiers/{dossier_id}/render",
+            headers={
+                "x-forwarded-proto": "https",
+                "x-forwarded-host": "proxy.b3iq.app",
+                "x-forwarded-prefix": "/sbx/host1/8000/tok123",
+            },
+            json={"mode": "video"},
+        )
         assert vid.status_code == 200
-        assert vid.json()["render_id"] == "vid_01test00000000000000000000"
+        vdata = vid.json()
+        assert vdata["render_id"] == "vid_01test00000000000000000000"
+        assert vdata["status"] == "succeeded"
+        assert vdata["artifact_url"] == "https://usercontent.b3os.org/a/test/briefing.mp4"
+        assert vdata["content_type"] == "video/mp4"
+        assert vdata["metadata"]["poster_url"] == "https://usercontent.b3os.org/a/test/poster.png"
+        assert vdata["metadata"]["gif_url"] == "https://usercontent.b3os.org/a/test/briefing.gif"
+        assert vdata["metadata"]["url_expires_at"] == "2027-02-01T00:00:00Z"
+        assert gw.video_poll_count == 2
+
         video_calls = [c for c in gw.calls if c["path"] == "/v1/render/videos"]
         assert len(video_calls) == 1
         vbody = video_calls[0]["json"]
-        assert vbody["source"]["url"].endswith(f"/dossiers/{dossier_id}/briefing")
+        assert (
+            vbody["source"]["url"]
+            == f"https://proxy.b3iq.app/sbx/host1/8000/tok123/dossiers/{dossier_id}/briefing"
+        )
         assert isinstance(vbody["beats"], list) and len(vbody["beats"]) >= 1
         assert vbody["style"] == {"background": "auto", "frame": "browser"}
         assert "scroll" not in vbody
         assert "goal" not in vbody
         assert "sandbox" not in vbody["source"]
+
+
+def test_source_canonicalization_and_deduplication() -> None:
+    # arXiv PDF/abs/version/http/case/fragment/utm normalization
+    assert canonicalize_url("https://arxiv.org/pdf/2407.08608.pdf") == "https://arxiv.org/abs/2407.08608"
+    assert canonicalize_url("http://ARXIV.ORG/abs/2407.08608v2/") == "https://arxiv.org/abs/2407.08608"
+    assert canonicalize_url("https://arxiv.org/html/2407.08608v1#S2") == "https://arxiv.org/abs/2407.08608"
+    assert (
+        canonicalize_url("https://Example.COM/blog/post/?utm_source=hn&utm_medium=social&id=7#top")
+        == "https://example.com/blog/post?id=7"
+    )
+    assert canonicalize_url("http://www.example.com/blog/post/") == "https://example.com/blog/post"
+
+    # Near-identical titles collapse while distinct versions remain separate
+    assert titles_are_near_duplicate(
+        "[2407.08608] FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+        "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision - arXiv",
+    )
+    assert titles_are_near_duplicate(
+        "FlashAttention-3: Fast and Accurate Attention with Asynchrony",
+        "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+    )
+    assert not titles_are_near_duplicate(
+        "FlashAttention-2: Faster Attention with Better Parallelism",
+        "FlashAttention-3: Fast and Accurate Attention with Asynchrony",
+    )
+    assert not titles_are_near_duplicate(
+        "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+        "FlashAttention-3: Fast and Accurate Attention with Asynchrony",
+    )
+
+    items = [
+        {
+            "provider": "web",
+            "title": "[2407.08608] FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+            "url": "https://arxiv.org/pdf/2407.08608.pdf?utm_source=search#page=1",
+            "snippet": "Short snippet",
+            "content_markdown": "Short snippet",
+            "scraped": False,
+        },
+        {
+            "provider": "arxiv",
+            "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+            "url": "https://arxiv.org/abs/2407.08608v2",
+            "snippet": "Full abstract of FlashAttention-3 detailing warp specialization and FP8.",
+            "content_markdown": "# FlashAttention-3\n\nFull abstract of FlashAttention-3 detailing warp specialization and FP8.",
+            "authors": "Jay Shah, Tri Dao",
+            "published_at": "2024-07-11",
+            "scraped": True,
+            "scrape_tier": "pack",
+        },
+        {
+            "provider": "hn",
+            "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony",
+            "url": "https://tridao.me/blog/2024/flash3/?utm_campaign=launch",
+            "snippet": "485 points",
+            "content_markdown": "485 points",
+            "score": 485.0,
+            "scraped": False,
+        },
+        {
+            "provider": "web",
+            "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+            "url": "https://arxiv.org/abs/2307.08691",
+            "snippet": "FlashAttention-2 improves work partitioning.",
+            "content_markdown": "FlashAttention-2 improves work partitioning.",
+            "scraped": False,
+        },
+        {
+            "provider": "web",
+            "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+            "url": "https://arxiv.org/pdf/2307.08691.pdf",
+            "snippet": "Duplicate PDF",
+            "content_markdown": "Duplicate PDF",
+            "scraped": False,
+        },
+    ]
+    deduped = deduplicate_sources(items)
+    assert len(deduped) == 2
+    assert [s["citation_index"] for s in deduped] == [1, 2]
+    # Merged richer arXiv pack metadata & upgraded URL from PDF to abs
+    assert deduped[0]["provider"] == "arxiv"
+    assert deduped[0]["url"] == "https://arxiv.org/abs/2407.08608v2"
+    assert deduped[0]["authors"] == "Jay Shah, Tri Dao"
+    assert deduped[0]["score"] == 485.0
+    assert deduped[0]["scraped"] is True
+    assert "FlashAttention-2" in deduped[1]["title"]
+
+
+@pytest.mark.asyncio
+async def test_b3iq_client_retry_backoff_and_no_retry_on_4xx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert parse_retry_after("2", max_delay_s=5.0) == 2.0
+    assert parse_retry_after("30", max_delay_s=5.0) == 5.0
+    assert parse_retry_after("-3", max_delay_s=5.0) == 0.0
+    assert parse_retry_after("not-a-date", max_delay_s=5.0) is None
+
+    # Verify Retry-After > 5s is capped at 5.0s in actual request retry path
+    sleep_delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+
+    monkeypatch.setattr("app.b3iq_client.asyncio.sleep", fake_sleep)
+
+    # 1) Retries up to 3 times on 429 and 503, then succeeds on attempt 4
+    attempts = {"count": 0}
+
+    def retry_handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "30"},
+                json={"error": {"code": "concurrency_limited", "message": "Too many concurrent calls"}},
+            )
+        if attempts["count"] in {2, 3}:
+            return httpx.Response(
+                503,
+                json={"error": {"code": "node_unavailable", "message": "Node restarting"}},
+            )
+        return httpx.Response(200, json={"results": [{"url": "https://example.com", "title": "OK"}]})
+
+    client = B3IQClient(
+        make_settings(tmp_path, retry_base_delay_s=0.25),
+        transport=httpx.MockTransport(retry_handler),
+        max_retries=3,
+        retry_base_delay_s=0.25,
+        retry_max_delay_s=5.0,
+    )
+    try:
+        res = await client.vision_search("retry test")
+        assert attempts["count"] == 4
+        assert res["results"][0]["title"] == "OK"
+        # Attempt 0: Retry-After: 30 capped at 5.0s; attempt 1: 0.25 * 2^1 = 0.5s; attempt 2: 0.25 * 2^2 = 1.0s
+        assert sleep_delays == [5.0, 0.5, 1.0]
+    finally:
+        await client.aclose()
+
+    # 2) Never retries 400, 401, 403, 404
+    for status_code in (400, 401, 403, 404):
+        seen = {"count": 0}
+
+        def non_retry_handler(request: httpx.Request, sc: int = status_code) -> httpx.Response:
+            seen["count"] += 1
+            return httpx.Response(sc, json={"code": f"err_{sc}", "detail": "Non-retryable"})
+
+        c = B3IQClient(
+            make_settings(tmp_path, retry_base_delay_s=0.005),
+            transport=httpx.MockTransport(non_retry_handler),
+            max_retries=3,
+            retry_base_delay_s=0.005,
+        )
+        try:
+            with pytest.raises(B3IQError) as exc_info:
+                await c.vision_search("fail fast")
+            assert exc_info.value.status == status_code
+            assert seen["count"] == 1
+        finally:
+            await c.aclose()
+
+
+@pytest.mark.asyncio
+async def test_placeholder_api_key_filtering_and_b3os_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for placeholder in ("in-sandbox", "your-b3iq-api-key-here", "replace-me", "changeme", "  "):
+        assert sanitize_api_key(placeholder) is None
+    assert sanitize_api_key("b3iq_live_abc123") == "b3iq_live_abc123"
+
+    # Placeholder B3IQ_API_KEY falls back to real B3OS_API_KEY
+    monkeypatch.setenv("B3IQ_API_KEY", "your-b3iq-api-key-here")
+    monkeypatch.setenv("B3OS_API_KEY", "b3os_real_fallback_key")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    cfg = load_settings()
+    assert cfg.b3iq_api_key == "b3os_real_fallback_key"
+    assert cfg.auth_mode == "api-key"
+
+    # Placeholder key passed directly in Settings must NOT send Authorization on non-infer endpoints
+    captured_headers: list[tuple[str, str | None]] = []
+
+    def header_handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.append((request.url.path, request.headers.get("authorization")))
+        if request.url.path == "/v1/infer/chat/completions":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "ok"}}], "model": "b3os/default"},
+            )
+        return httpx.Response(200, json={"results": []})
+
+    placeholder_settings = make_settings(tmp_path, api_key="your-b3iq-api-key-here")
+    assert placeholder_settings.auth_mode == "sandbox-grant"
+    c = B3IQClient(placeholder_settings, transport=httpx.MockTransport(header_handler))
+    try:
+        await c.vision_search("check headers")
+        await c.chat_completion([{"role": "user", "content": "hi"}])
+    finally:
+        await c.aclose()
+
+    assert captured_headers[0] == ("/v1/vision/search", None)
+    assert captured_headers[1] == ("/v1/infer/chat/completions", "Bearer in-sandbox")
+
+
+def test_sandbox_429_graceful_local_python_verification_fallback(tmp_path: Path) -> None:
+    gw = MockB3IQGateway(sandbox_429=True)
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=httpx.MockTransport(gw.handler),
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/research",
+            json={
+                "topic": "FlashAttention under sandbox concurrency limits",
+                "depth": "quick",
+                "sources": ["web", "arxiv", "wikipedia"],
+                "verify_with_code": True,
+            },
+        )
+        assert resp.status_code == 202
+        dossier_id = resp.json()["id"]
+        dossier = wait_for_dossier(client, dossier_id)
+        assert dossier["status"] == "completed"
+        assert dossier["telemetry"]["verified_with_code"] is True
+
+        # Retried POST /v1/sandboxes 1 + 3 = 4 times before falling back locally
+        sandbox_posts = [c for c in gw.calls if c["path"] == "/v1/sandboxes" and c["method"] == "POST"]
+        assert len(sandbox_posts) == 4
+
+        assert len(dossier["verifications"]) == 1
+        verif = dossier["verifications"][0]
+        assert verif["error"] is None
+        assert verif["sandbox_id"] == "local-fallback"
+        assert "Local deterministic fallback" in verif["stdout"]
+        assert "Evidence Corpus Audit" in verif["stdout"]
+        assert verif["chart_svg"] and "<svg" in verif["chart_svg"]
+
+        # Trace contains clear fallback_local note
+        cv_events = [e for e in dossier["events"] if e["type"] == "code_verify"]
+        assert any(e["payload"].get("phase") == "fallback_local" for e in cv_events)
+        assert any(
+            e["payload"].get("phase") == "executed" and e["payload"].get("fallback") is True
+            for e in cv_events
+        )
+
+
+def test_render_video_referer_prefix_and_wait_zero(tmp_path: Path) -> None:
+    gw = MockB3IQGateway(video_poll_steps=2)
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_video_poll_interval_s=0.005,
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/research",
+            json={
+                "topic": "FlashAttention video proxy prefix check",
+                "depth": "quick",
+                "sources": ["web"],
+                "verify_with_code": False,
+            },
+        )
+        dossier_id = resp.json()["id"]
+        wait_for_dossier(client, dossier_id)
+
+        # wait=0 returns queued immediately without polling, preserving same-origin Referer prefix
+        vid = client.post(
+            f"/api/dossiers/{dossier_id}/render?wait=0",
+            headers={
+                "host": "proxy.b3iq.app",
+                "x-forwarded-proto": "https",
+                "referer": "https://proxy.b3iq.app/sbx/node9/8000/abc/#dossier=" + dossier_id,
+            },
+            json={"mode": "video"},
+        )
+        assert vid.status_code == 200
+        assert vid.json()["status"] == "queued"
+        assert gw.video_poll_count == 0
+        video_calls = [c for c in gw.calls if c["path"] == "/v1/render/videos"]
+        assert (
+            video_calls[0]["json"]["source"]["url"]
+            == f"https://proxy.b3iq.app/sbx/node9/8000/abc/dossiers/{dossier_id}/briefing"
+        )
+
+
+def test_db_startup_recovery_marks_interrupted_dossiers_failed(tmp_path: Path) -> None:
+    db_path = tmp_path / "recovery.db"
+    store1 = DossierStore(db_path)
+    store1.create_dossier(
+        dossier_id="dos_queued_01",
+        topic="Queued before crash",
+        depth="quick",
+        sources=["web"],
+        verify_with_code=False,
+    )
+    store1.create_dossier(
+        dossier_id="dos_running_01",
+        topic="Running before crash",
+        depth="deep",
+        sources=["web"],
+        verify_with_code=True,
+    )
+    store1.update_dossier("dos_running_01", status="running")
+    store1.create_dossier(
+        dossier_id="dos_done_01",
+        topic="Completed before crash",
+        depth="quick",
+        sources=["web"],
+        verify_with_code=False,
+    )
+    store1.update_dossier("dos_done_01", status="completed", report_markdown="## Summary\nDone.")
+    store1.close()
+
+    # Re-opening store simulates process restart
+    store2 = DossierStore(db_path)
+    try:
+        q = store2.get_dossier("dos_queued_01")
+        r = store2.get_dossier("dos_running_01")
+        d = store2.get_dossier("dos_done_01")
+        assert q is not None and q["status"] == "failed"
+        assert q["error"]["detail"] == "Interrupted by server restart"
+        assert any(e["type"] == "error" for e in q["events"])
+
+        assert r is not None and r["status"] == "failed"
+        assert r["error"]["detail"] == "Interrupted by server restart"
+
+        assert d is not None and d["status"] == "completed"
+        assert d["error"] is None
+    finally:
+        store2.close()
+
+
+@pytest.mark.asyncio
+async def test_delete_active_dossier_cancels_task_cleanly_without_fk_error(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowMockTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=SlowMockTransport(),
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await client.post(
+                "/api/research",
+                json={
+                    "topic": "Active run deleted mid-flight",
+                    "depth": "quick",
+                    "sources": ["web"],
+                    "verify_with_code": False,
+                },
+            )
+            assert resp.status_code == 202
+            dossier_id = resp.json()["id"]
+
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            assert app.state.orchestrator.is_running(dossier_id)
+
+            # Delete while active — must cancel task cleanly without sqlite3.IntegrityError
+            del_resp = await client.delete(f"/api/dossiers/{dossier_id}")
+            assert del_resp.status_code == 200
+            assert del_resp.json() == {"deleted": True, "id": dossier_id}
+            assert not app.state.orchestrator.is_running(dossier_id)
+            assert (await client.get(f"/api/dossiers/{dossier_id}")).status_code == 404
+
+            # Direct _emit against a nonexistent/deleted dossier must not raise IntegrityError
+            assert app.state.orchestrator._emit(dossier_id, "plan", {"title": "ghost"}) is None
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_fallback_vision_scrape_bounded_to_four_concurrent(tmp_path: Path) -> None:
+    in_flight = 0
+    max_in_flight = 0
+
+    class ConcurrencyTrackingTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self._base = MockB3IQGateway(routine_404=True)
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal in_flight, max_in_flight
+            if request.url.path == "/v1/vision/search":
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "url": f"https://example.org/article-{i}",
+                                "title": f"Distinct Research Benchmark Study #{i}",
+                                "description": f"Snippet {i}",
+                            }
+                            for i in range(1, 10)
+                        ]
+                    },
+                )
+            if request.url.path == "/v1/vision/scrape":
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    await asyncio.sleep(0.03)
+                finally:
+                    in_flight -= 1
+                u = json.loads(request.content.decode()).get("url", "")
+                return httpx.Response(
+                    200,
+                    json={"url": u, "tier": "browser", "markdown": f"# Scraped {u}", "metadata": {}},
+                )
+            return self._base.handler(request)
+
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=ConcurrencyTrackingTransport(),
+    )
+    async with app.router.lifespan_context(app):
+        dossier = await app.state.orchestrator.run_sync(
+            topic="Evaluate bounded vision scraping concurrency",
+            depth="deep",
+            sources=["web"],
+            verify_with_code=False,
+        )
+        assert dossier["status"] == "completed"
+        assert dossier["telemetry"]["scraped_count"] == 8
+        assert max_in_flight <= 4
+        assert max_in_flight >= 2
 
 
 def test_eval_cases_jsonl_is_well_formed() -> None:
@@ -729,4 +1281,143 @@ def test_eval_cases_jsonl_is_well_formed() -> None:
         seen_ids.add(obj["id"])
         assert isinstance(obj["input"], dict)
         assert "topic" in obj["input"]
+
+
+def test_grounded_followups_persist_and_export_markdown(tmp_path: Path) -> None:
+    gateway = MockB3IQGateway()
+    app = create_app(
+        settings=make_settings(tmp_path),
+        b3iq_transport=httpx.MockTransport(gateway.handler),
+    )
+    with TestClient(app) as client:
+        # Unknown dossier -> 404
+        assert client.post("/api/dossiers/dos_missing/followups", json={"question": "Why?"}).status_code == 404
+
+        # Queued dossier without report -> 409
+        app.state.store.create_dossier(
+            dossier_id="dos_empty",
+            topic="Pending topic",
+            depth="quick",
+            sources=["web"],
+            verify_with_code=False,
+        )
+        assert (
+            client.post(
+                "/api/dossiers/dos_empty/followups",
+                json={"question": "Any findings yet?"},
+            ).status_code
+            == 409
+        )
+
+        # Complete a dossier via /api/eval then ask two grounded follow-ups
+        eval_res = client.post(
+            "/api/eval",
+            json={
+                "topic": "Compare FlashAttention-2 and FlashAttention-3 memory throughput",
+                "depth": "quick",
+                "sources": ["arxiv", "wikipedia"],
+                "verify_with_code": False,
+            },
+        )
+        assert eval_res.status_code == 200
+        dossier_id = eval_res.json()["dossier_id"]
+
+        r1 = client.post(
+            f"/api/dossiers/{dossier_id}/followups",
+            json={"question": "Which source quantifies the speedup?"},
+        )
+        assert r1.status_code == 200
+        turn1 = r1.json()
+        assert turn1["question"] == "Which source quantifies the speedup?"
+        assert turn1["answer_markdown"]
+
+        r2 = client.post(
+            f"/api/dossiers/{dossier_id}/followups",
+            json={"question": "What are the main production caveats?"},
+        )
+        assert r2.status_code == 200
+
+        fetched = client.get(f"/api/dossiers/{dossier_id}").json()
+        assert len(fetched["followups"]) == 2
+        assert fetched["followups"][0]["question"] == "Which source quantifies the speedup?"
+        assert fetched["followups"][1]["question"] == "What are the main production caveats?"
+
+        md_export = client.get(f"/api/dossiers/{dossier_id}/export.md").text
+        assert "## Follow-up Q&A" in md_export
+        assert "### Q: Which source quantifies the speedup?" in md_export
+
+
+@pytest.mark.asyncio
+async def test_optional_slack_publish_routine_is_opt_in_and_non_fatal(tmp_path: Path) -> None:
+    publish_calls: list[dict] = []
+
+    class PublishTrackingTransport(httpx.AsyncBaseTransport):
+        def __init__(self, fail_publish: bool = False) -> None:
+            self._base = MockB3IQGateway()
+            self._fail_publish = fail_publish
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/routines/publish-report/runs":
+                body = json.loads(request.content.decode())
+                publish_calls.append(body)
+                if self._fail_publish:
+                    return httpx.Response(502, json={"code": "slack_down", "detail": "Slack error"})
+                return httpx.Response(200, json={"id": "run_pub_1", "status": "succeeded", "output": {}})
+            return self._base.handler(request)
+
+    # 1. Enabled: fires publish-report with briefing HTML and Slack channel
+    base_cfg = make_settings(tmp_path / "enabled")
+    pub_cfg = Settings(
+        **{
+            **base_cfg.__dict__,
+            "publish_enabled": True,
+            "publish_routine": "publish-report",
+            "slack_channel": "C12345TEST",
+            "public_url": "https://deep-research.b3iq.app",
+        }
+    )
+    app = create_app(settings=pub_cfg, b3iq_transport=PublishTrackingTransport())
+    async with app.router.lifespan_context(app):
+        dossier = await app.state.orchestrator.run_sync(
+            topic="Publish test topic",
+            depth="quick",
+            sources=["arxiv"],
+            verify_with_code=False,
+        )
+        assert dossier["status"] == "completed"
+        assert len(publish_calls) == 1
+        inp = publish_calls[0]["input"]
+        assert inp["dossier_id"] == dossier["id"]
+        assert inp["channel"] == "C12345TEST"
+        assert inp["report_url"] == f"https://deep-research.b3iq.app/#dossier={dossier['id']}"
+        assert "<!DOCTYPE html>" in inp["html"] or "<html" in inp["html"].lower()
+
+    # 2. Failure in publish routine must NEVER fail the completed dossier
+    fail_cfg = Settings(
+        **{
+            **make_settings(tmp_path / "fail").__dict__,
+            "publish_enabled": True,
+            "publish_routine": "publish-report",
+            "slack_channel": "C12345TEST",
+        }
+    )
+    app_fail = create_app(settings=fail_cfg, b3iq_transport=PublishTrackingTransport(fail_publish=True))
+    async with app_fail.router.lifespan_context(app_fail):
+        dossier2 = await app_fail.state.orchestrator.run_sync(
+            topic="Publish non-fatal test",
+            depth="quick",
+            sources=["arxiv"],
+            verify_with_code=False,
+        )
+        assert dossier2["status"] == "completed"
+
+
+def test_static_ui_includes_toc_print_and_followup_surfaces() -> None:
+    root = Path(__file__).resolve().parent.parent
+    index_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    styles_css = (root / "static" / "styles.css").read_text(encoding="utf-8")
+    for token in ("btn-print-pdf", "report-toc", "followup-form", "btn-toggle-uncited"):
+        assert token in index_html, f"missing {token} in static/index.html"
+    assert "@media print" in styles_css
+
 

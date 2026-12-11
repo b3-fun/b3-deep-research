@@ -1,0 +1,57 @@
+name: publish-report
+description: Screenshot a finished B3 Deep Research Studio dossier briefing card and post it to Slack with a link to the dossier.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [dossier_id, title, html]
+  properties:
+    dossier_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    title:
+      type: string
+      maxLength: 300
+    html:
+      type: string
+      minLength: 1
+      maxLength: 4194304
+    report_url:
+      type: string
+      maxLength: 4096
+      default: ""
+    channel:
+      type: string
+      default: "C0000000000"
+defaults:
+  timeout_ms: 120000
+steps:
+  - id: shot
+    name: Screenshot briefing card
+    uses: render/screenshot@1
+    with:
+      html: ${{ inputs.html }}
+      viewport:
+        width: 1200
+        height: 675
+  - id: post
+    name: Post dossier briefing to Slack
+    uses: io.b3os/slack/send-message@1
+    with:
+      channel: ${{ inputs.channel }}
+      text: "Research dossier ready: ${{ inputs.title }}"
+      blocks:
+        - type: section
+          text:
+            type: mrkdwn
+            text: "${{ inputs.report_url != '' ? format('*<{0}|{1}>*', inputs.report_url, inputs.title) : format('*{0}*', inputs.title) }}"
+        - type: image
+          image_url: ${{ steps.shot.outputs.artifacts[0].url }}
+          alt_text: "Briefing card screenshot"
+        - type: context
+          elements:
+            - type: mrkdwn
+              text: "B3 Deep Research Studio · dossier `${{ inputs.dossier_id }}`"
+output:
+  screenshot: ${{ steps.shot.outputs.artifacts[0].url }}
+  message_ts: ${{ steps.post.outputs.data.ret.ts }}

@@ -99,11 +99,22 @@ CREATE TABLE IF NOT EXISTS dossier_renders (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS dossier_followups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dossier_id TEXT NOT NULL REFERENCES dossiers(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    answer_markdown TEXT NOT NULL,
+    model TEXT,
+    usage_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_dossiers_created_at ON dossiers(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sources_dossier ON dossier_sources(dossier_id, citation_index);
 CREATE INDEX IF NOT EXISTS idx_events_dossier ON dossier_events(dossier_id, seq);
 CREATE INDEX IF NOT EXISTS idx_verifications_dossier ON dossier_verifications(dossier_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_renders_dossier ON dossier_renders(dossier_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_followups_dossier ON dossier_followups(dossier_id, id ASC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS dossiers_fts USING fts5(
     dossier_id UNINDEXED,
@@ -162,6 +173,51 @@ class DossierStore:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            self.recover_interrupted_dossiers()
+
+    def recover_interrupted_dossiers(self) -> int:
+        """Mark leftover queued/running dossiers from a previous crashed process as failed."""
+        now = utc_now()
+        err_payload = {
+            "status": 500,
+            "code": "server_restart",
+            "detail": "Interrupted by server restart",
+            "endpoint": "internal",
+        }
+        err_json = json.dumps(err_payload)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM dossiers WHERE status IN ('queued', 'running')"
+            ).fetchall()
+            if not rows:
+                return 0
+            for row in rows:
+                did = str(row["id"])
+                self._conn.execute(
+                    """
+                    UPDATE dossiers
+                    SET status = 'failed',
+                        error_json = ?,
+                        updated_at = ?,
+                        completed_at = COALESCE(completed_at, ?)
+                    WHERE id = ?
+                    """,
+                    (err_json, now, now, did),
+                )
+                seq_row = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM dossier_events WHERE dossier_id = ?",
+                    (did,),
+                ).fetchone()
+                next_seq = int(seq_row["max_seq"]) + 1 if seq_row else 1
+                self._conn.execute(
+                    """
+                    INSERT INTO dossier_events (dossier_id, seq, event_type, payload_json, created_at)
+                    VALUES (?, ?, 'error', ?, ?)
+                    """,
+                    (did, next_seq, err_json, now),
+                )
+            self._fsync_wal()
+            return len(rows)
 
     def ping(self) -> bool:
         with self._lock:
@@ -503,6 +559,45 @@ class DossierStore:
             "created_at": now,
         }
 
+    def add_followup(
+        self,
+        dossier_id: str,
+        *,
+        question: str,
+        answer_markdown: str,
+        model: str | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        cleaned_answer = normalize_citation_spacing(answer_markdown).strip()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO dossier_followups (
+                    dossier_id, question, answer_markdown, model, usage_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dossier_id,
+                    question.strip(),
+                    cleaned_answer,
+                    model,
+                    json.dumps(usage or {}),
+                    now,
+                ),
+            )
+            fid = cur.lastrowid
+            self._fsync_wal()
+        return {
+            "id": fid,
+            "dossier_id": dossier_id,
+            "question": question.strip(),
+            "answer_markdown": cleaned_answer,
+            "model": model,
+            "usage": usage or {},
+            "created_at": now,
+        }
+
     def list_dossiers(self, query: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         limit = max(1, min(200, limit))
         fts = _fts_query(query or "")
@@ -575,6 +670,14 @@ class DossierStore:
                 """,
                 (dossier_id,),
             ).fetchall()
+            followup_rows = self._conn.execute(
+                """
+                SELECT * FROM dossier_followups
+                WHERE dossier_id = ?
+                ORDER BY id ASC
+                """,
+                (dossier_id,),
+            ).fetchall()
 
         data = self._row_to_summary(row)
         data["angle"] = row["angle"]
@@ -640,6 +743,18 @@ class DossierStore:
                 "created_at": r["created_at"],
             }
             for r in render_rows
+        ]
+        data["followups"] = [
+            {
+                "id": int(f["id"]),
+                "dossier_id": f["dossier_id"],
+                "question": f["question"],
+                "answer_markdown": normalize_citation_spacing(f["answer_markdown"]),
+                "model": f["model"],
+                "usage": _loads(f["usage_json"], {}),
+                "created_at": f["created_at"],
+            }
+            for f in followup_rows
         ]
         return data
 
