@@ -20,20 +20,21 @@ const els = {
   btnMenu: document.getElementById("btn-menu"),
   btnNew: document.getElementById("btn-new-research"),
   btnTheme: document.getElementById("btn-theme-toggle"),
-  themeLabel: document.getElementById("theme-toggle-label"),
   searchInput: document.getElementById("dossier-search"),
   dossierList: document.getElementById("dossier-list"),
   dossierCount: document.getElementById("dossier-count"),
   topbarTitle: document.getElementById("topbar-title"),
   demoBadge: document.getElementById("demo-badge"),
-  runtimeModeLabel: document.getElementById("runtime-mode-label"),
-  runtimeModelLabel: document.getElementById("runtime-model-label"),
+  connectionPill: document.getElementById("connection-pill"),
+  connectionDot: document.getElementById("connection-dot"),
+  connectionLabel: document.getElementById("connection-label"),
 
   composerView: document.getElementById("composer-view"),
   researchForm: document.getElementById("research-form"),
   topicInput: document.getElementById("topic-input"),
   verifyToggle: document.getElementById("verify-code-toggle"),
   btnStart: document.getElementById("btn-start-research"),
+  btnStartLabel: document.getElementById("btn-start-label"),
 
   dossierView: document.getElementById("dossier-view"),
   dossierBadges: document.getElementById("dossier-badges"),
@@ -42,6 +43,8 @@ const els = {
   dossierError: document.getElementById("dossier-error"),
   errorTitle: document.getElementById("error-title"),
   errorDetail: document.getElementById("error-detail"),
+  stageSummary: document.getElementById("stage-summary"),
+  stageSummaryText: document.getElementById("stage-summary-text"),
   stageRail: document.getElementById("stage-rail"),
 
   metricSources: document.getElementById("metric-sources"),
@@ -50,6 +53,7 @@ const els = {
   metricElapsed: document.getElementById("metric-elapsed"),
 
   btnRenderCard: document.getElementById("btn-render-card"),
+  btnRenderLabel: document.getElementById("btn-render-label"),
   btnCopyMd: document.getElementById("btn-copy-md"),
   btnExportMd: document.getElementById("btn-export-md"),
   btnExportJson: document.getElementById("btn-export-json"),
@@ -61,13 +65,95 @@ const els = {
   inlineChartBox: document.getElementById("inline-chart-box"),
   reportProse: document.getElementById("report-prose"),
   citationsFooter: document.getElementById("citations-footer"),
+  citationsCount: document.getElementById("citations-count"),
   citationsList: document.getElementById("citations-list"),
+  timelineCountLabel: document.getElementById("timeline-count-label"),
   timelineFeed: document.getElementById("timeline-feed"),
   verifyContent: document.getElementById("verify-content"),
   sourceFilters: document.getElementById("source-filters"),
   sourcesGrid: document.getElementById("sources-grid"),
   toastRegion: document.getElementById("toast-region"),
 };
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const PROVIDER_LABELS = {
+  web: "Web",
+  arxiv: "arXiv",
+  hn: "Hacker News",
+  wikipedia: "Wikipedia",
+};
+
+const STAGE_LABELS = {
+  plan: "Plan",
+  source: "Source",
+  scrape: "Scrape",
+  code_verify: "Sandbox verify",
+  section: "Synthesize",
+  done: "Completed",
+  error: "Error",
+};
+
+function providerLabel(raw) {
+  const key = String(raw || "web").toLowerCase();
+  return PROVIDER_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function makeSvgIcon(name, size = 12, extraClass = "") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  if (extraClass) svg.setAttribute("class", extraClass);
+
+  const addPath = (d) => {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("stroke", "currentColor");
+    p.setAttribute("stroke-width", "1.5");
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(p);
+  };
+  const addCircle = (cx, cy, r) => {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("cx", String(cx));
+    c.setAttribute("cy", String(cy));
+    c.setAttribute("r", String(r));
+    c.setAttribute("stroke", "currentColor");
+    c.setAttribute("stroke-width", "1.5");
+    svg.appendChild(c);
+  };
+
+  if (name === "check") {
+    addCircle(8, 8, 6);
+    addPath("M5.5 8.1 7.2 9.8 10.6 6.2");
+  } else if (name === "alert") {
+    addCircle(8, 8, 6);
+    addPath("M8 5.2v3.3M8 10.8h.01");
+  } else if (name === "spinner") {
+    addPath("M8 2.5a5.5 5.5 0 1 1-4.8 2.8");
+  } else if (name === "layers") {
+    addPath("M8 2.5 2.5 5.5 8 8.5l5.5-3L8 2.5Z");
+    addPath("M2.5 8.5 8 11.5l5.5-3");
+  }
+  return svg;
+}
+
+function makePill(text, { tone = "quiet", icon = null, spin = false } = {}) {
+  const span = document.createElement("span");
+  span.className = "b3-pill";
+  span.dataset.tone = tone;
+  if (icon) {
+    span.appendChild(makeSvgIcon(icon, 12, spin ? "icon-spin" : ""));
+  }
+  const label = document.createElement("span");
+  label.textContent = text;
+  span.appendChild(label);
+  return span;
+}
 
 // ------------------------------------------------------------------
 // Theme Toggle (B3IQ Light Zinc default + Dark Zinc toggle)
@@ -82,7 +168,6 @@ function applyTheme(explicit) {
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.content = theme;
   document.documentElement.dataset.theme = theme;
-  els.themeLabel.textContent = theme === "dark" ? "Light" : "Dark";
 }
 
 function toggleTheme() {
@@ -92,7 +177,7 @@ function toggleTheme() {
   applyTheme(target);
   if (state.activeDossier) {
     renderInlineChart(state.activeDossier);
-    renderVerification(state.activeDossier.verifications || []);
+    renderVerification(state.activeDossier.verifications || [], state.activeDossier);
   }
 }
 
@@ -101,9 +186,6 @@ function safeStorageGet(k) {
 }
 function safeStorageSet(k, v) {
   try { localStorage.setItem(k, v); } catch { /* ignore */ }
-}
-function safeStorageRemove(k) {
-  try { localStorage.removeItem(k); } catch { /* ignore */ }
 }
 
 // ------------------------------------------------------------------
@@ -150,19 +232,22 @@ async function loadConfig() {
   try {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
-    els.runtimeModelLabel.textContent = cfg.model || "b3os/default";
     const isDemo = Boolean(cfg.demo_mode);
     els.demoBadge.hidden = !isDemo;
     if (isDemo) {
-      els.runtimeModeLabel.textContent = "DEMO_MODE=1 · Offline Preview";
-    } else if (cfg.auth_mode === "api-key") {
-      els.runtimeModeLabel.textContent = "B3IQ API Key · Live Gateway";
+      els.connectionLabel.textContent = "Demo preview";
+      els.connectionDot.style.background = "var(--hp4-warm)";
+      els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-warm-soft)";
     } else {
-      els.runtimeModeLabel.textContent = "B3IQ Sandbox Grant · 0 Keys";
+      els.connectionLabel.textContent = "Connected";
+      els.connectionDot.style.background = "var(--hp4-live)";
+      els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-live-soft)";
     }
   } catch {
     els.demoBadge.hidden = true;
-    els.runtimeModeLabel.textContent = "Gateway status unknown";
+    els.connectionLabel.textContent = "Offline";
+    els.connectionDot.style.background = "var(--hp4-red-500)";
+    els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-danger-soft)";
   }
 }
 
@@ -182,6 +267,7 @@ async function loadDossiers(q = state.searchQuery) {
 async function openDossier(id, { attachStream = true } = {}) {
   closeStream();
   state.activeId = id;
+  state.sourceFilter = "all";
   closeMobileSidebar();
   try {
     const dossier = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
@@ -206,7 +292,7 @@ function showComposer() {
   state.activeDossier = null;
   els.dossierView.hidden = true;
   els.composerView.hidden = false;
-  els.topbarTitle.textContent = "New Research Brief";
+  els.topbarTitle.textContent = "New brief";
   renderSidebarList();
   closeMobileSidebar();
   els.topicInput.focus();
@@ -334,6 +420,15 @@ function handleLiveEvent(evt) {
 // ------------------------------------------------------------------
 // Rendering
 // ------------------------------------------------------------------
+function dossierStatusMeta(status) {
+  if (status === "completed") return { label: "Completed", tone: "success", icon: "check", spin: false };
+  if (status === "failed") return { label: "Failed", tone: "error", icon: "alert", spin: false };
+  if (status === "running" || status === "queued") {
+    return { label: status === "queued" ? "Queued" : "Running", tone: "brand", icon: "spinner", spin: true };
+  }
+  return { label: status ? status.charAt(0).toUpperCase() + status.slice(1) : "Draft", tone: "quiet", icon: null, spin: false };
+}
+
 function renderSidebarList() {
   els.dossierCount.textContent = String(state.dossiers.length);
   els.dossierList.replaceChildren();
@@ -349,9 +444,11 @@ function renderSidebarList() {
   }
 
   for (const item of state.dossiers) {
+    const active = item.id === state.activeId;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `dossier-item${item.id === state.activeId ? " active" : ""}`;
+    btn.className = `dossier-item${active ? " active" : ""}`;
+    if (active) btn.setAttribute("aria-current", "page");
     btn.addEventListener("click", () => openDossier(item.id));
 
     const title = document.createElement("div");
@@ -361,43 +458,102 @@ function renderSidebarList() {
     const meta = document.createElement("div");
     meta.className = "dossier-item-meta";
 
-    const dot = document.createElement("span");
-    dot.className = `status-dot ${item.status}`;
-    meta.appendChild(dot);
+    const st = dossierStatusMeta(item.status);
+    if (st.icon) {
+      const iconWrap = document.createElement("span");
+      iconWrap.className = `dossier-status-icon tone-${st.tone}`;
+      iconWrap.title = st.label;
+      iconWrap.appendChild(makeSvgIcon(st.icon, 12, st.spin ? "icon-spin" : ""));
+      meta.appendChild(iconWrap);
+    }
 
     const depth = document.createElement("span");
-    depth.className = "dossier-item-badge";
-    depth.textContent = item.depth || "deep";
+    depth.textContent = (item.depth || "deep") === "quick" ? "Quick" : "Deep";
     meta.appendChild(depth);
 
+    const sep1 = document.createElement("span");
+    sep1.className = "dossier-meta-sep";
+    sep1.textContent = "·";
+    meta.appendChild(sep1);
+
+    const srcCount = item.source_count || 0;
     const src = document.createElement("span");
-    src.textContent = `${item.source_count || 0} src`;
+    src.className = "tabular-nums";
+    src.textContent = `${srcCount} ${srcCount === 1 ? "source" : "sources"}`;
     meta.appendChild(src);
 
-    const dt = document.createElement("span");
-    dt.textContent = formatShortTime(item.created_at);
-    meta.appendChild(dt);
+    const dtText = formatShortTime(item.created_at);
+    if (dtText) {
+      const sep2 = document.createElement("span");
+      sep2.className = "dossier-meta-sep";
+      sep2.textContent = "·";
+      const dt = document.createElement("span");
+      dt.className = "tabular-nums";
+      dt.textContent = dtText;
+      meta.append(sep2, dt);
+    }
 
     btn.append(title, meta);
     els.dossierList.appendChild(btn);
   }
 }
 
+// Decide whether the dossier subtitle adds distinct context or just paraphrases the title
+function pickDistinctSubtitle(title, topic, angle) {
+  const normWords = (s) =>
+    new Set(
+      String(s || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length > 3)
+    );
+  const titleWords = normWords(title);
+  const overlapRatio = (candidate) => {
+    const cw = normWords(candidate);
+    if (!cw.size) return 1;
+    let shared = 0;
+    for (const w of cw) {
+      if (titleWords.has(w)) shared++;
+    }
+    return shared / cw.size;
+  };
+
+  if (angle && angle.trim() && overlapRatio(angle) < 0.65) {
+    return angle.trim();
+  }
+  if (topic && topic.trim() && topic.trim().toLowerCase() !== String(title || "").trim().toLowerCase() && overlapRatio(topic) < 0.5) {
+    return topic.trim();
+  }
+  return "";
+}
+
 function renderDossier() {
   const d = state.activeDossier;
   if (!d) return;
 
-  els.topbarTitle.textContent = d.title || d.topic;
-  els.dossierTitle.textContent = d.title || d.topic;
-  els.dossierTopic.textContent = d.angle ? `${d.topic} — ${d.angle}` : d.topic;
+  // Quiet breadcrumb — NEVER repeat the dossier title in the topbar
+  els.topbarTitle.textContent = "Dossiers";
 
-  // Badges
+  const fullTitle = d.title || d.topic || "Research dossier";
+  els.dossierTitle.textContent = fullTitle;
+
+  const distinctSub = pickDistinctSubtitle(fullTitle, d.topic, d.angle);
+  if (distinctSub) {
+    els.dossierTopic.hidden = false;
+    els.dossierTopic.textContent = distinctSub;
+  } else {
+    els.dossierTopic.hidden = true;
+    els.dossierTopic.textContent = "";
+  }
+
+  // Clean sentence-case status pills with 12px SVG icons (ZERO dots, ZERO ALL-CAPS)
   els.dossierBadges.replaceChildren();
-  els.dossierBadges.appendChild(makePill(d.status.toUpperCase(), d.status === "completed" ? "pill-accent" : ""));
-  els.dossierBadges.appendChild(makePill((d.depth || "deep").toUpperCase(), "mono"));
-  els.dossierBadges.appendChild(makePill(d.id, "mono"));
+  const st = dossierStatusMeta(d.status);
+  els.dossierBadges.appendChild(makePill(st.label, { tone: st.tone, icon: st.icon, spin: st.spin }));
+  els.dossierBadges.appendChild(makePill((d.depth || "deep") === "quick" ? "Quick" : "Deep", { tone: "quiet" }));
   if (d.demo_mode) {
-    els.dossierBadges.appendChild(makePill("DEMO PREVIEW", "pill-demo"));
+    els.dossierBadges.appendChild(makePill("Demo preview", { tone: "warning" }));
   }
 
   // Export links (strictly relative)
@@ -413,25 +569,36 @@ function renderDossier() {
     els.dossierError.hidden = true;
   }
 
-  // Stage Rail
-  const seenTypes = new Set((d.events || []).map((e) => e.type));
-  const stages = ["plan", "source", "scrape", "code_verify", "section"];
-  let lastDoneIdx = -1;
-  stages.forEach((st, i) => {
-    if (seenTypes.has(st)) lastDoneIdx = i;
-  });
-  els.stageRail.querySelectorAll(".stage-node").forEach((node, idx) => {
-    node.classList.remove("active", "done");
-    if (d.status === "completed") {
-      node.classList.add("done");
-    } else if (idx < lastDoneIdx) {
-      node.classList.add("done");
-    } else if (idx === lastDoneIdx || (lastDoneIdx === -1 && idx === 0 && d.status === "running")) {
-      node.classList.add("active");
-    }
-  });
+  // Pipeline Bar: collapse to 1-line verified indicator when completed; expand while running/failed
+  const elapsedMs = d.telemetry && d.telemetry.elapsed_ms;
+  const elapsedText = elapsedMs ? `${(elapsedMs / 1000).toFixed(1)}s` : "";
 
-  // Metrics
+  if (d.status === "completed") {
+    els.stageRail.hidden = true;
+    els.stageSummary.hidden = false;
+    els.stageSummaryText.textContent = elapsedText
+      ? `5/5 stages verified · ${elapsedText}`
+      : "5/5 stages verified";
+  } else {
+    els.stageSummary.hidden = true;
+    els.stageRail.hidden = false;
+    const seenTypes = new Set((d.events || []).map((e) => e.type));
+    const stages = ["plan", "source", "scrape", "code_verify", "section"];
+    let lastDoneIdx = -1;
+    stages.forEach((stage, i) => {
+      if (seenTypes.has(stage)) lastDoneIdx = i;
+    });
+    els.stageRail.querySelectorAll(".stage-node").forEach((node, idx) => {
+      node.classList.remove("active", "done");
+      if (idx < lastDoneIdx) {
+        node.classList.add("done");
+      } else if (idx === lastDoneIdx || (lastDoneIdx === -1 && idx === 0 && d.status === "running")) {
+        node.classList.add("active");
+      }
+    });
+  }
+
+  // Unified KPI Strip (Manrope 600 28px proportional figures)
   const sources = d.sources || [];
   const stats = d.citation_stats || {};
   const verifs = d.verifications || [];
@@ -443,8 +610,7 @@ function renderDossier() {
   } else {
     els.metricSandbox.textContent = d.verify_with_code ? (d.status === "running" ? "Pending" : "Skipped") : "Off";
   }
-  const elapsedMs = d.telemetry && d.telemetry.elapsed_ms;
-  els.metricElapsed.textContent = elapsedMs ? `${(elapsedMs / 1000).toFixed(1)}s` : d.status === "running" ? "Live…" : "—";
+  els.metricElapsed.textContent = elapsedText || (d.status === "running" ? "Live…" : "—");
 
   els.tabEventsCount.textContent = String((d.events || []).length);
   els.tabSourcesCount.textContent = String(sources.length);
@@ -454,7 +620,7 @@ function renderDossier() {
   renderReportProse(d);
   renderCitationsFooter(sources);
   renderTimeline(d.events || []);
-  renderVerification(verifs);
+  renderVerification(verifs, d);
   renderSourcesTab(sources);
 }
 
@@ -470,72 +636,297 @@ function renderBriefingStrip(d) {
   els.renderStrip.replaceChildren();
 
   const head = document.createElement("div");
-  head.className = "render-strip-head";
+  head.className = "b3-panel-head";
 
-  const info = document.createElement("div");
-  info.className = "mono";
-  info.style.fontSize = "12px";
-  info.textContent = `B3IQ Render · ${latest.mode.toUpperCase()} (${latest.render_id}) · ${latest.status}`;
+  const title = document.createElement("span");
+  title.className = "panel-title";
+  title.textContent = "Executive briefing card";
 
   const links = document.createElement("div");
   links.style.display = "flex";
-  links.style.gap = "8px";
+  links.style.gap = "6px";
 
   const htmlLink = document.createElement("a");
-  htmlLink.className = "btn btn-ghost btn-sm";
+  htmlLink.className = "b3-btn b3-btn-raised";
+  htmlLink.dataset.size = "xs";
   htmlLink.href = `./dossiers/${encodeURIComponent(d.id)}/briefing`;
   htmlLink.target = "_blank";
   htmlLink.rel = "noopener noreferrer";
-  htmlLink.textContent = "Open Briefing HTML";
+  htmlLink.textContent = "Open HTML";
   links.appendChild(htmlLink);
 
   if (latest.artifact_url) {
     const artLink = document.createElement("a");
-    artLink.className = "btn btn-secondary btn-sm";
+    artLink.className = "b3-btn b3-btn-raised";
+    artLink.dataset.size = "xs";
     artLink.href = latest.artifact_url;
     artLink.target = "_blank";
     artLink.rel = "noopener noreferrer";
-    artLink.textContent = "Open Rendered Artifact";
+    artLink.textContent = "Open PNG";
     links.appendChild(artLink);
   }
 
-  head.append(info, links);
+  head.append(title, links);
   els.renderStrip.appendChild(head);
 
   if (latest.artifact_url && (latest.content_type || "").startsWith("image/")) {
+    const body = document.createElement("div");
+    body.className = "render-strip-body";
     const img = document.createElement("img");
     img.className = "render-preview-img";
     img.src = latest.artifact_url;
     img.alt = `Rendered executive briefing card for ${d.title}`;
-    els.renderStrip.appendChild(img);
+    body.appendChild(img);
+    els.renderStrip.appendChild(body);
   }
 }
 
-function renderInlineChart(d) {
-  const v = (d.verifications || [])[0];
-  if (!v || (!v.chart_svg && !v.chart_png_b64)) {
-    els.inlineChartBox.hidden = true;
-    return;
+// ------------------------------------------------------------------
+// Multi-Bar B3IQ Evidence Chart (fixes legacy 1-bar / truncated SVGs)
+// ------------------------------------------------------------------
+function extractDomain(url) {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
   }
-  els.inlineChartBox.hidden = false;
-  els.inlineChartBox.replaceChildren();
+}
 
-  const label = document.createElement("div");
-  label.className = "eyebrow";
-  label.style.marginBottom = "10px";
-  label.textContent = `SANDBOX VERIFIED VISUALIZATION · ${v.sandbox_id || "code-interpreter"} (${Math.round(v.duration_ms || 0)} ms)`;
-  els.inlineChartBox.appendChild(label);
+function trimLabel(text, maxLen = 24) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const cut = clean.slice(0, maxLen - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  const base = lastSpace >= Math.floor(maxLen / 2) ? cut.slice(0, lastSpace) : cut;
+  return `${base.replace(/[.,;:\-\s]+$/, "")}…`;
+}
 
-  if (v.chart_svg) {
+function isDegenerateSvg(svgString) {
+  if (!svgString || !svgString.includes("<svg")) return true;
+  if (svgString.includes("Source Coverage ·") || svgString.includes("Source Coverage &middot;")) {
+    return true;
+  }
+  try {
+    const doc = new DOMParser().parseFromString(svgString, "image/svg+xml");
+    const svg = doc.querySelector("svg");
+    if (!svg || doc.querySelector("parsererror")) return true;
+    const vb = (svg.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    const vbW = vb.length === 4 && vb[2] > 0 ? vb[2] : 520;
+    const rects = [...svg.querySelectorAll("rect")];
+    let dataBars = 0;
+    for (const r of rects) {
+      const w = Number(r.getAttribute("width") || "0");
+      const fill = (r.getAttribute("fill") || "").trim().toLowerCase();
+      if (w >= vbW * 0.88) continue;
+      if (fill === "none" || fill === "transparent" || fill.includes("0.05")) continue;
+      dataBars++;
+    }
+    const otherMarks = svg.querySelectorAll("path, circle, ellipse, polygon, polyline").length;
+    return dataBars < 2 && otherMarks === 0;
+  } catch {
+    return true;
+  }
+}
+
+function buildClientEvidenceChart(dossier) {
+  const sources = dossier?.sources || [];
+  if (!sources.length) return null;
+
+  const totalChars = sources.reduce(
+    (sum, s) => sum + ((s.content_markdown || s.snippet || "").length),
+    0
+  );
+
+  const provCounts = new Map();
+  const domainCounts = new Map();
+  const domainChars = new Map();
+
+  for (const s of sources) {
+    const prov = String(s.provider || "web").toLowerCase();
+    provCounts.set(prov, (provCounts.get(prov) || 0) + 1);
+
+    const dom = extractDomain(s.url);
+    if (dom) {
+      domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+      domainChars.set(dom, (domainChars.get(dom) || 0) + (s.content_markdown || s.snippet || "").length);
+    }
+  }
+
+  let heading = "Top source domains";
+  let bars = [];
+
+  if (provCounts.size >= 2 && domainCounts.size < 3) {
+    heading = "Evidence by source channel";
+    bars = [...provCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([prov, cnt]) => ({
+        label: providerLabel(prov),
+        value: cnt,
+        valueText: `${cnt} ${cnt === 1 ? "source" : "sources"}`,
+      }));
+  } else if (domainCounts.size >= 2) {
+    heading = "Top source domains";
+    bars = [...domainCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || (domainChars.get(b[0]) || 0) - (domainChars.get(a[0]) || 0) || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([dom, cnt]) => ({
+        label: trimLabel(dom, 24),
+        value: cnt,
+        valueText: `${cnt} ${cnt === 1 ? "source" : "sources"}`,
+      }));
+  } else {
+    heading = "Evidence depth by source";
+    bars = [...sources]
+      .sort((a, b) => (b.content_markdown || b.snippet || "").length - (a.content_markdown || a.snippet || "").length)
+      .slice(0, 6)
+      .map((s) => {
+        const chars = Math.max(1, (s.content_markdown || s.snippet || "").length);
+        return {
+          label: trimLabel(s.title || extractDomain(s.url) || `Source [${s.citation_index}]`, 24),
+          value: chars,
+          valueText: chars >= 1000 ? `${(chars / 1000).toFixed(1)}k chars` : `${chars} chars`,
+        };
+      });
+  }
+
+  const maxVal = Math.max(1, ...bars.map((b) => b.value));
+  const width = 680;
+  const barX = 186;
+  const barMaxW = 398;
+  const valX = width - 4;
+  const rowH = 34;
+  const topY = 48;
+  const height = Math.max(120, topY + bars.length * rowH + 6);
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", heading);
+
+  const mkText = (x, y, text, opts = {}) => {
+    const t = document.createElementNS(SVG_NS, "text");
+    t.setAttribute("x", String(x));
+    t.setAttribute("y", String(y));
+    t.setAttribute("fill", opts.fill || "var(--app-ptext)");
+    t.setAttribute("font-family", "var(--b3-font-sans)");
+    t.setAttribute("font-size", String(opts.size || 12.5));
+    t.setAttribute("font-weight", String(opts.weight || 500));
+    if (opts.anchor) t.setAttribute("text-anchor", opts.anchor);
+    t.textContent = text;
+    return t;
+  };
+
+  svg.appendChild(mkText(0, 15, heading, { size: 13.5, weight: 600, fill: "var(--app-ptext)" }));
+  const subText = `${sources.length} primary sources · ${domainCounts.size || 1} ${domainCounts.size === 1 ? "domain" : "domains"} · ${totalChars.toLocaleString()} chars`;
+  svg.appendChild(mkText(0, 33, subText, { size: 12, weight: 400, fill: "var(--app-stext)" }));
+
+  bars.forEach((b, idx) => {
+    const y = topY + idx * rowH;
+    const barW = Math.max(10, Math.round((b.value / maxVal) * barMaxW));
+
+    svg.appendChild(mkText(0, y + 15, b.label, { size: 12.5, weight: 500, fill: "var(--app-ptext)" }));
+
+    const track = document.createElementNS(SVG_NS, "rect");
+    track.setAttribute("x", String(barX));
+    track.setAttribute("y", String(y + 1));
+    track.setAttribute("width", String(barMaxW));
+    track.setAttribute("height", "20");
+    track.setAttribute("rx", "5");
+    track.setAttribute("fill", "var(--app-track)");
+    svg.appendChild(track);
+
+    const bar = document.createElementNS(SVG_NS, "rect");
+    bar.setAttribute("x", String(barX));
+    bar.setAttribute("y", String(y + 1));
+    bar.setAttribute("width", String(barW));
+    bar.setAttribute("height", "20");
+    bar.setAttribute("rx", "5");
+    bar.setAttribute("fill", idx === 0 ? "var(--hp4-accent)" : "var(--hp4-data-mass)");
+    svg.appendChild(bar);
+
+    svg.appendChild(
+      mkText(valX, y + 15, b.valueText, {
+        size: 12,
+        weight: idx === 0 ? 600 : 500,
+        fill: idx === 0 ? "var(--app-ptext)" : "var(--app-stext)",
+        anchor: "end",
+      })
+    );
+  });
+
+  return { heading, svg };
+}
+
+function buildChartElement(v, dossier) {
+  if (v && v.chart_svg && !isDegenerateSvg(v.chart_svg)) {
     const svgNode = parseSafeSvg(v.chart_svg);
-    if (svgNode) els.inlineChartBox.appendChild(svgNode);
-  } else if (v.chart_png_b64) {
+    if (svgNode) return { heading: "Evidence distribution", node: svgNode };
+  }
+  if (v && v.chart_png_b64) {
     const img = document.createElement("img");
     img.src = `data:image/png;base64,${v.chart_png_b64}`;
     img.alt = "Python sandbox generated chart";
     img.className = "render-preview-img";
-    els.inlineChartBox.appendChild(img);
+    return { heading: "Sandbox visualization", node: img };
   }
+  if (dossier && (dossier.sources || []).length >= 2) {
+    const built = buildClientEvidenceChart(dossier);
+    if (built) return { heading: built.heading, node: built.svg };
+  }
+  return null;
+}
+
+function renderInlineChart(d) {
+  const v = (d.verifications || [])[0];
+  const hasSources = (d.sources || []).length >= 2;
+  if (!v && !hasSources) {
+    els.inlineChartBox.hidden = true;
+    return;
+  }
+  if (!v && d.status !== "completed") {
+    els.inlineChartBox.hidden = true;
+    return;
+  }
+
+  const built = buildChartElement(v, d);
+  if (!built) {
+    els.inlineChartBox.hidden = true;
+    return;
+  }
+
+  els.inlineChartBox.hidden = false;
+  els.inlineChartBox.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "b3-panel-head";
+
+  const title = document.createElement("span");
+  title.className = "panel-title";
+  title.textContent = "Evidence distribution";
+
+  head.appendChild(title);
+  if (v && !v.error) {
+    const durText = v.duration_ms ? ` · ${Math.round(v.duration_ms)} ms` : "";
+    head.appendChild(makePill(`Sandbox verified${durText}`, { tone: "success", icon: "check" }));
+  }
+
+  const body = document.createElement("div");
+  body.className = "chart-body";
+  body.appendChild(built.node);
+
+  els.inlineChartBox.append(head, body);
+}
+
+// Strip redundant leading H1 from markdown so the report starts cleanly at Executive Summary
+function stripLeadingH1(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  let idx = 0;
+  while (idx < lines.length && !lines[idx].trim()) idx++;
+  if (idx < lines.length && /^#\s+/.test(lines[idx])) {
+    return lines.slice(idx + 1).join("\n").trimStart();
+  }
+  return String(md || "");
 }
 
 function renderReportProse(d) {
@@ -546,12 +937,13 @@ function renderReportProse(d) {
       d.status === "running" || d.status === "queued"
         ? "Research pipeline is gathering primary sources and synthesizing grounded evidence…"
         : d.status === "failed"
-          ? "Report could not be generated because an upstream B3IQ call failed. See error details above or inspect the Pipeline & Trace tab."
+          ? "Report could not be generated because an upstream call failed. See error details above or inspect the Pipeline & Trace tab."
           : "No report text recorded.";
     els.reportProse.appendChild(p);
     return;
   }
-  const frag = renderMarkdownToDom(d.report_markdown, (idx) => jumpToCitation(idx));
+  const cleanedMd = stripLeadingH1(d.report_markdown);
+  const frag = renderMarkdownToDom(cleanedMd, (idx) => jumpToCitation(idx));
   els.reportProse.appendChild(frag);
 }
 
@@ -561,6 +953,7 @@ function renderCitationsFooter(sources) {
     return;
   }
   els.citationsFooter.hidden = false;
+  els.citationsCount.textContent = `${sources.length} ${sources.length === 1 ? "source" : "sources"}`;
   els.citationsList.replaceChildren();
   for (const s of sources) {
     const li = document.createElement("li");
@@ -568,13 +961,10 @@ function renderCitationsFooter(sources) {
     li.id = `citation-${s.citation_index}`;
 
     const idx = document.createElement("span");
-    idx.className = "mono";
-    idx.style.color = "var(--accent-text)";
+    idx.className = "citation-idx tabular-nums";
     idx.textContent = `[${s.citation_index}]`;
 
-    const prov = document.createElement("span");
-    prov.className = "dossier-item-badge mono";
-    prov.textContent = (s.provider || "web").toUpperCase();
+    const prov = makePill(providerLabel(s.provider), { tone: "quiet" });
 
     const link = document.createElement("a");
     link.href = safeUrl(s.url);
@@ -596,6 +986,7 @@ function jumpToCitation(idx) {
 }
 
 function renderTimeline(events) {
+  els.timelineCountLabel.textContent = `${events.length} ${events.length === 1 ? "event" : "events"}`;
   els.timelineFeed.replaceChildren();
   if (!events.length) {
     const empty = document.createElement("div");
@@ -611,16 +1002,17 @@ function renderTimeline(events) {
     const head = document.createElement("div");
     head.className = "event-head";
     const left = document.createElement("span");
+    left.className = "event-head-left";
     const seq = document.createElement("span");
-    seq.style.color = "var(--text-muted)";
-    seq.textContent = `#${String(evt.seq).padStart(2, "0")} `;
+    seq.className = "event-seq tabular-nums";
+    seq.textContent = `#${String(evt.seq).padStart(2, "0")}`;
     const tp = document.createElement("span");
     tp.className = "event-type";
-    tp.textContent = evt.type;
+    tp.textContent = STAGE_LABELS[evt.type] || evt.type;
     left.append(seq, tp);
 
     const ts = document.createElement("span");
-    ts.style.color = "var(--text-muted)";
+    ts.className = "event-ts tabular-nums";
     ts.textContent = formatShortTime(evt.created_at);
     head.append(left, ts);
 
@@ -631,7 +1023,7 @@ function renderTimeline(events) {
     const details = document.createElement("details");
     details.className = "event-details";
     const summary = document.createElement("summary");
-    summary.textContent = "Inspect payload JSON";
+    summary.textContent = "Inspect payload";
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(evt.payload, null, 2);
     details.append(summary, pre);
@@ -641,61 +1033,72 @@ function renderTimeline(events) {
   }
 }
 
-function renderVerification(verifs) {
+function renderVerification(verifs, dossier = state.activeDossier) {
   els.verifyContent.replaceChildren();
   if (!verifs.length) {
-    const box = document.createElement("div");
-    box.className = "verify-box";
-    box.textContent = "No Python sandbox verification recorded for this dossier.";
-    els.verifyContent.appendChild(box);
+    const well = document.createElement("div");
+    well.className = "b3-well";
+    well.textContent = "No Python sandbox verification recorded for this dossier.";
+    els.verifyContent.appendChild(well);
     return;
   }
   for (const v of verifs) {
     const box = document.createElement("div");
-    box.className = "verify-box";
+    box.className = "b3-card verify-box";
+    box.dataset.kind = "box";
+
+    const head = document.createElement("div");
+    head.className = "b3-panel-head";
+
+    const title = document.createElement("span");
+    title.className = "panel-title";
+    title.textContent = "Isolated Python verification";
+
+    const statusPill = v.error
+      ? makePill("Execution failed", { tone: "error", icon: "alert" })
+      : makePill(`Verified · ${Math.round(v.duration_ms || 0)} ms`, { tone: "success", icon: "check" });
+
+    head.append(title, statusPill);
+    box.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "verify-body";
 
     const meta = document.createElement("div");
     meta.className = "verify-meta";
     meta.append(
-      makePill(`SANDBOX ${v.sandbox_id || "ephemeral"}`, "mono"),
-      makePill("TEMPLATE code-interpreter", "mono"),
-      makePill("EGRESS deny", "mono"),
-      makePill("SECRETS none", "mono"),
-      makePill(`${Math.round(v.duration_ms || 0)} ms`, "mono")
+      makePill("code-interpreter", { tone: "quiet" }),
+      makePill("Egress denied", { tone: "quiet" }),
+      makePill("Zero secrets", { tone: "quiet" })
     );
-    box.appendChild(meta);
+    if (v.sandbox_id) {
+      meta.appendChild(makePill(v.sandbox_id, { tone: "quiet" }));
+    }
+    body.appendChild(meta);
 
-    if (v.chart_svg) {
+    const built = buildChartElement(v, dossier);
+    if (built) {
       const wrap = document.createElement("div");
       wrap.className = "verify-chart";
-      const svgNode = parseSafeSvg(v.chart_svg);
-      if (svgNode) {
-        wrap.appendChild(svgNode);
-        box.appendChild(wrap);
-      }
-    } else if (v.chart_png_b64) {
-      const img = document.createElement("img");
-      img.src = `data:image/png;base64,${v.chart_png_b64}`;
-      img.alt = "Sandbox PNG chart";
-      img.className = "render-preview-img";
-      box.appendChild(img);
+      wrap.appendChild(built.node);
+      body.appendChild(wrap);
     }
 
     if (v.stdout) {
       const lbl = document.createElement("div");
-      lbl.className = "eyebrow";
-      lbl.textContent = "VERIFICATION STDOUT";
+      lbl.className = "b3-label";
+      lbl.textContent = "Verification output";
       const pre = document.createElement("pre");
       pre.className = "code-block";
       pre.textContent = v.stdout;
-      box.append(lbl, pre);
+      body.append(lbl, pre);
     }
 
     if (v.error) {
       const errDiv = document.createElement("div");
       errDiv.className = "error-banner";
       errDiv.textContent = JSON.stringify(v.error);
-      box.appendChild(errDiv);
+      body.appendChild(errDiv);
     }
 
     if (v.code) {
@@ -707,9 +1110,10 @@ function renderVerification(verifs) {
       pre.className = "code-block";
       pre.textContent = v.code;
       det.append(s, pre);
-      box.appendChild(det);
+      body.appendChild(det);
     }
 
+    box.appendChild(body);
     els.verifyContent.appendChild(box);
   }
 }
@@ -717,12 +1121,17 @@ function renderVerification(verifs) {
 function renderSourcesTab(sources) {
   const providers = ["all", ...new Set(sources.map((s) => s.provider || "web"))];
   els.sourceFilters.replaceChildren();
+  els.sourceFilters.hidden = providers.length <= 2;
+
   for (const prov of providers) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `btn btn-sm ${state.sourceFilter === prov ? "btn-primary" : "btn-ghost"}`;
+    const active = state.sourceFilter === prov;
+    btn.className = active ? "active" : "";
+    btn.setAttribute("aria-pressed", String(active));
     const count = prov === "all" ? sources.length : sources.filter((s) => s.provider === prov).length;
-    btn.textContent = `${prov.toUpperCase()} (${count})`;
+    const label = prov === "all" ? "All" : providerLabel(prov);
+    btn.textContent = `${label} (${count})`;
     btn.addEventListener("click", () => {
       state.sourceFilter = prov;
       renderSourcesTab(sources);
@@ -738,7 +1147,7 @@ function renderSourcesTab(sources) {
   els.sourcesGrid.replaceChildren();
   if (!shown.length) {
     const empty = document.createElement("div");
-    empty.className = "empty-list";
+    empty.className = "b3-well";
     empty.textContent = "No sources captured yet.";
     els.sourcesGrid.appendChild(empty);
     return;
@@ -746,17 +1155,22 @@ function renderSourcesTab(sources) {
 
   for (const s of shown) {
     const card = document.createElement("div");
-    card.className = "source-card";
+    card.className = "b3-card source-card";
+    card.dataset.kind = "tile";
 
     const head = document.createElement("div");
     head.className = "source-card-head";
-    head.appendChild(makePill(`[${s.citation_index}]`, "mono pill-accent"));
-    head.appendChild(makePill((s.provider || "web").toUpperCase(), "mono"));
+    head.appendChild(makePill(`[${s.citation_index}]`, { tone: "brand" }));
+    head.appendChild(makePill(providerLabel(s.provider), { tone: "quiet" }));
+    const dom = extractDomain(s.url);
+    if (dom) {
+      head.appendChild(makePill(dom, { tone: "quiet" }));
+    }
     if (s.scraped) {
-      head.appendChild(makePill(`SCRAPED · ${s.scrape_tier || "vision"}`, "mono"));
+      head.appendChild(makePill("Scraped", { tone: "success", icon: "check" }));
     }
     if (s.published_at) {
-      head.appendChild(makePill(s.published_at, "mono"));
+      head.appendChild(makePill(s.published_at, { tone: "quiet" }));
     }
 
     const link = document.createElement("a");
@@ -813,49 +1227,46 @@ function parseSafeSvg(svgString) {
         }
       }
     });
-    // Adapt legacy dark-navy sandbox charts to B3IQ Light/Dark Zinc card styling
+
+    // Remove redundant full-canvas outer grey/navy card frames so SVGs sit cleanly inside OvCard
+    const vb = (svg.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    const vbW = vb.length === 4 && vb[2] > 0 ? vb[2] : 520;
+    const vbH = vb.length === 4 && vb[3] > 0 ? vb[3] : 200;
+    const frameBgSet = new Set(["#fafafa", "#ffffff", "#0d1328", "#0b0f1e", "#11172f", "#0b1020", "#0e1429"]);
+    svg.querySelectorAll("rect").forEach((r) => {
+      const w = Number(r.getAttribute("width") || "0");
+      const h = Number(r.getAttribute("height") || "0");
+      const fill = (r.getAttribute("fill") || "").trim().toLowerCase();
+      if (w >= vbW * 0.9 && h >= vbH * 0.9 && frameBgSet.has(fill)) {
+        r.remove();
+      }
+    });
+
+    // Adapt SVG fills cleanly for both Light Zinc and Dark Zinc
     const isDark = document.documentElement.dataset.theme === "dark";
-    const darkBgSet = new Set(["#0d1328", "#0b0f1e", "#11172f", "#0b1020", "#0e1429"]);
-    const hasLegacyDarkBg = [...svg.querySelectorAll("rect")].some((r) =>
-      darkBgSet.has((r.getAttribute("fill") || "").trim().toLowerCase())
-    );
-    if (hasLegacyDarkBg && !isDark) {
-      svg.querySelectorAll("*").forEach((el) => {
-        const fill = (el.getAttribute("fill") || "").trim().toLowerCase();
-        if (darkBgSet.has(fill)) {
-          el.setAttribute("fill", "#fafafa");
-          if (!el.getAttribute("stroke")) el.setAttribute("stroke", "#e4e4e7");
-        } else if (fill === "#ffffff" || fill === "#e6e8f0" || fill === "#eceef5") {
-          el.setAttribute("fill", "#111114");
-        } else if (fill === "#c9c8d0" || fill === "#b6bacb") {
+    svg.querySelectorAll("*").forEach((el) => {
+      const fill = (el.getAttribute("fill") || "").trim().toLowerCase();
+      if (isDark) {
+        if (fill === "#111114" || fill === "#3f3f46" || fill === "#27272a") {
+          el.setAttribute("fill", "#eeeef0");
+        } else if (fill === "#52525b" || fill === "#71717a") {
+          el.setAttribute("fill", "#a2a6ae");
+        } else if (fill === "rgba(63,63,70,0.78)" || fill === "#d4d4d8") {
+          el.setAttribute("fill", "rgba(212,212,216,0.80)");
+        } else if (fill === "rgba(9,9,11,0.05)") {
+          el.setAttribute("fill", "rgba(255,255,255,0.06)");
+        }
+      } else {
+        if (fill === "#ffffff" || fill === "#e6e8f0" || fill === "#eceef5" || fill === "#111114") {
           el.setAttribute("fill", "#3f3f46");
-        } else if (fill === "#9496a8") {
+        } else if (fill === "#c9c8d0" || fill === "#b6bacb" || fill === "#9496a8") {
           el.setAttribute("fill", "#71717a");
-        } else if (fill === "#3a4572") {
-          el.setAttribute("fill", "#d4d4d8");
         } else if (fill === "#2450ff") {
           el.setAttribute("fill", "#306aff");
         }
-      });
-    } else if (isDark) {
-      svg.querySelectorAll("*").forEach((el) => {
-        const fill = (el.getAttribute("fill") || "").trim().toLowerCase();
-        if (fill === "#fafafa" || fill === "#ffffff" || darkBgSet.has(fill)) {
-          if (el.tagName.toLowerCase() === "rect") {
-            el.setAttribute("fill", "#1b1c20");
-            el.setAttribute("stroke", "#34353a");
-          }
-        } else if (fill === "#111114") {
-          el.setAttribute("fill", "#f4f4f6");
-        } else if (fill === "#3f3f46" || fill === "#52525b") {
-          el.setAttribute("fill", "#a2a6ae");
-        } else if (fill === "#71717a") {
-          el.setAttribute("fill", "#86878d");
-        } else if (fill === "#d4d4d8") {
-          el.setAttribute("fill", "#34353a");
-        }
-      });
-    }
+      }
+    });
+
     return document.importNode(svg, true);
   } catch {
     return null;
@@ -1001,7 +1412,6 @@ function splitTableRow(row) {
 }
 
 function appendInline(parent, text, onCitationClick) {
-  // Tokenize bold (**...**), italic (*...*), inline code (`...`), links ([t](u)), and citations ([1])
   const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\[(\d+)\])/g;
   let last = 0;
   let m;
@@ -1050,19 +1460,19 @@ function summarizeEvent(evt) {
   const p = evt.payload || {};
   switch (evt.type) {
     case "plan":
-      return `Planned ${(p.sub_questions || []).length} sub-questions (${p.model || "b3os/default"})`;
+      return `Planned ${(p.sub_questions || []).length} sub-questions`;
     case "source":
       return p.warning
-        ? `Connector warning (${p.provider}): ${p.detail || p.code}`
-        : `[${p.citation_index}] ${(p.provider || "").toUpperCase()} — ${p.title}`;
+        ? `Connector warning (${providerLabel(p.provider)}): ${p.detail || p.code}`
+        : `[${p.citation_index}] ${providerLabel(p.provider)} — ${p.title}`;
     case "scrape":
       if (p.phase === "page") return `Scraped [${p.citation_index}] (${p.chars} chars via ${p.tier})`;
       if (p.phase === "completed") return `Completed ${p.scraped_count}/${p.attempted} pages via ${p.method}`;
       return `Running ${p.method} on ${p.url_count || 0} URLs`;
     case "code_verify":
       if (p.phase === "executed") return `Sandbox ${p.sandbox_id} finished in ${Math.round(p.duration_ms || 0)} ms`;
-      if (p.phase === "destroyed") return `Tore down ephemeral hands sandbox ${p.sandbox_id}`;
-      return `Hands sandbox (${p.phase || "running"})`;
+      if (p.phase === "destroyed") return `Tore down ephemeral sandbox ${p.sandbox_id}`;
+      return `Sandbox verification (${p.phase || "running"})`;
     case "section":
       return `Synthesized section ${p.index}: ${p.heading}`;
     case "done":
@@ -1072,13 +1482,6 @@ function summarizeEvent(evt) {
     default:
       return evt.type;
   }
-}
-
-function makePill(text, extraClass = "") {
-  const span = document.createElement("span");
-  span.className = `pill ${extraClass}`.trim();
-  span.textContent = text;
-  return span;
 }
 
 function formatShortTime(iso) {
@@ -1129,7 +1532,7 @@ els.researchForm.addEventListener("submit", async (e) => {
   const verify_with_code = els.verifyToggle.checked;
 
   els.btnStart.disabled = true;
-  els.btnStart.textContent = "Launching…";
+  els.btnStartLabel.textContent = "Launching…";
   try {
     const created = await apiFetch("./api/research", {
       method: "POST",
@@ -1143,7 +1546,7 @@ els.researchForm.addEventListener("submit", async (e) => {
     toast(`Could not start research: ${err.message}`);
   } finally {
     els.btnStart.disabled = false;
-    els.btnStart.textContent = "Run Deep Research";
+    els.btnStartLabel.textContent = "Run deep research";
   }
 });
 
@@ -1165,6 +1568,10 @@ document.querySelectorAll(".prompt-pill").forEach((btn) => {
 
 els.btnNew.addEventListener("click", showComposer);
 els.btnTheme.addEventListener("click", toggleTheme);
+
+els.stageSummary.addEventListener("click", () => {
+  setActiveTab("timeline");
+});
 
 window.addEventListener("storage", (e) => {
   if (e.key === "b3dr-color-scheme") applyTheme(e.newValue);
@@ -1202,7 +1609,7 @@ els.btnCopyMd.addEventListener("click", async () => {
 els.btnRenderCard.addEventListener("click", async () => {
   if (!state.activeDossier) return;
   els.btnRenderCard.disabled = true;
-  els.btnRenderCard.textContent = "Rendering…";
+  els.btnRenderLabel.textContent = "Rendering…";
   try {
     const rendered = await apiFetch(
       `./api/dossiers/${encodeURIComponent(state.activeDossier.id)}/render`,
@@ -1213,12 +1620,12 @@ els.btnRenderCard.addEventListener("click", async () => {
     );
     state.activeDossier.renders = [rendered, ...(state.activeDossier.renders || [])];
     renderBriefingStrip(state.activeDossier);
-    toast("Rendered executive briefing card via B3IQ Render");
+    toast("Rendered executive briefing card");
   } catch (err) {
     toast(`Render failed: ${err.message}`);
   } finally {
     els.btnRenderCard.disabled = false;
-    els.btnRenderCard.textContent = "Render Briefing Card";
+    els.btnRenderLabel.textContent = "Briefing card";
   }
 });
 

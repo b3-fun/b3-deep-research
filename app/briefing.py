@@ -4,6 +4,7 @@ import html
 from typing import Any
 
 from .parser import sanitize_svg
+from .researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
 
 
 def build_export_markdown(dossier: dict[str, Any]) -> str:
@@ -81,6 +82,8 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     chart_block = ""
     if verifications:
         safe_svg = sanitize_svg(verifications[0].get("chart_svg"))
+        if safe_svg and is_degenerate_chart_svg(safe_svg) and len(sources) >= 2:
+            safe_svg = build_evidence_distribution_svg(sources)
         if safe_svg:
             chart_block = f'<div class="chart-wrap">{safe_svg}</div>'
         elif verifications[0].get("stdout"):

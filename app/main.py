@@ -463,6 +463,22 @@ def create_app(
             headers={"Cache-Control": "private, no-cache"},
         )
 
+    @app.get("/manrope.woff2", include_in_schema=False)
+    async def manrope_woff2() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "manrope.woff2",
+            media_type="font/woff2",
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
+    @app.get("/geist-mono.woff2", include_in_schema=False)
+    async def geist_mono_woff2() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "geist-mono.woff2",
+            media_type="font/woff2",
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
     return app
 
 

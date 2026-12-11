@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import re
 import secrets
 import time
+from collections import Counter
 from typing import Any
+from urllib.parse import urlparse
 
 from .b3iq_client import B3IQClient, B3IQError
 from .config import Settings
@@ -29,46 +33,217 @@ def _new_dossier_id() -> str:
     return f"dos_{secrets.token_hex(6)}"
 
 
+PROVIDER_LABELS = {
+    "web": "Web",
+    "arxiv": "arXiv",
+    "hn": "Hacker News",
+    "wikipedia": "Wikipedia",
+}
+
+
+def _extract_domain(url: str) -> str:
+    try:
+        host = (urlparse(url).netloc or "").lower().strip()
+        if host.startswith("www."):
+            host = host[4:]
+        return host
+    except Exception:
+        return ""
+
+
+def _trim_label(text: str, max_len: int = 26) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 1].rsplit(" ", 1)[0]
+    if len(clipped) < max_len // 2:
+        clipped = clean[: max_len - 1]
+    return clipped.rstrip(".,;:- ") + "…"
+
+
+def is_degenerate_chart_svg(svg: str | None) -> bool:
+    """Detect legacy 1-bar category charts or mid-word truncated Source Coverage titles."""
+    if not svg or "<svg" not in svg.lower():
+        return True
+    if "Source Coverage ·" in svg or "Source Coverage &middot;" in svg:
+        return True
+    # Count data rects (ignore full-canvas background rects like width="519"/"520")
+    vb_match = re.search(r'viewBox=["\'][\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)["\']', svg, re.I)
+    vb_w = float(vb_match.group(1)) if vb_match else 520.0
+    data_rects = 0
+    for m in re.finditer(r"<rect\b([^>]*)/?>", svg, re.I):
+        attrs = m.group(1)
+        w_m = re.search(r'\bwidth=["\']([\d.]+)["\']', attrs)
+        fill_m = re.search(r'\bfill=["\']([^"\']+)["\']', attrs)
+        w_val = float(w_m.group(1)) if w_m else 0.0
+        fill_val = (fill_m.group(1) if fill_m else "").strip().lower()
+        if w_val >= vb_w * 0.88:
+            continue
+        if fill_val in {"none", "transparent", "rgba(9,9,11,0.05)", "rgb(9 9 11 / 0.05)"}:
+            continue
+        data_rects += 1
+    has_other_marks = bool(re.search(r"<(path|circle|ellipse|polygon|polyline)\b", svg, re.I))
+    return data_rects < 2 and not has_other_marks
+
+
+def build_evidence_distribution_svg(sources: list[dict[str, Any]]) -> str:
+    """Build a crisp B3IQ v3 multi-bar SVG chart (never a 1-bar chart, zero outer grey frame)."""
+    if not sources:
+        return ""
+    total_chars = sum(len(str(s.get("content_markdown") or s.get("snippet") or "")) for s in sources)
+    providers: Counter[str] = Counter(str(s.get("provider") or "web").lower() for s in sources)
+
+    domain_counts: Counter[str] = Counter()
+    domain_chars: Counter[str] = Counter()
+    for s in sources:
+        dom = _extract_domain(str(s.get("url") or ""))
+        if dom:
+            domain_counts[dom] += 1
+            domain_chars[dom] += len(str(s.get("content_markdown") or s.get("snippet") or ""))
+
+    bars: list[tuple[str, float, str]] = []
+    if len(providers) >= 2 and len(domain_counts) < 3:
+        chart_title = "Evidence by source channel"
+        ranked = sorted(providers.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+        for prov, cnt in ranked:
+            lbl = PROVIDER_LABELS.get(prov, prov.title())
+            bars.append((lbl, float(cnt), f"{cnt} {'source' if cnt == 1 else 'sources'}"))
+    elif len(domain_counts) >= 2:
+        chart_title = "Top source domains"
+        ranked = sorted(
+            domain_counts.items(),
+            key=lambda kv: (-kv[1], -domain_chars[kv[0]], kv[0]),
+        )[:6]
+        for dom, cnt in ranked:
+            bars.append((_trim_label(dom, 24), float(cnt), f"{cnt} {'source' if cnt == 1 else 'sources'}"))
+    else:
+        chart_title = "Evidence depth by source"
+        ranked_sources = sorted(
+            sources,
+            key=lambda s: -len(str(s.get("content_markdown") or s.get("snippet") or "")),
+        )[:6]
+        for s in ranked_sources:
+            chars = max(1, len(str(s.get("content_markdown") or s.get("snippet") or "")))
+            lbl = _trim_label(str(s.get("title") or _extract_domain(str(s.get("url") or "")) or "Source"), 24)
+            unit = f"{chars / 1000:.1f}k chars" if chars >= 1000 else f"{chars} chars"
+            bars.append((lbl, float(chars), unit))
+
+    max_val = max((v for _, v, _ in bars), default=1.0)
+    width = 680
+    label_x = 0
+    bar_x = 186
+    bar_max_w = 398
+    val_x = width - 4
+    row_h = 34
+    top_y = 50
+    height = max(124, top_y + len(bars) * row_h + 8)
+
+    rows_svg: list[str] = []
+    for idx, (label, val, val_text) in enumerate(bars):
+        y = top_y + idx * row_h
+        bar_w = max(10, int(round((val / max_val) * bar_max_w)))
+        fill = "#306aff" if idx == 0 else "rgba(63,63,70,0.78)"
+        rows_svg.append(
+            f'<text x="{label_x}" y="{y + 15}" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">{html.escape(label)}</text>'
+            f'<rect x="{bar_x}" y="{y + 1}" width="{bar_max_w}" height="20" rx="5" fill="rgba(9,9,11,0.05)"/>'
+            f'<rect x="{bar_x}" y="{y + 1}" width="{bar_w}" height="20" rx="5" fill="{fill}"/>'
+            f'<text x="{val_x}" y="{y + 15}" text-anchor="end" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">{html.escape(val_text)}</text>'
+        )
+
+    subtitle = f"{len(sources)} primary sources · {total_chars:,} chars verified"
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(chart_title)}">'
+        f'<text x="0" y="16" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="600">{html.escape(chart_title)}</text>'
+        f'<text x="0" y="34" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="400">{html.escape(subtitle)}</text>'
+        + "".join(rows_svg)
+        + "</svg>"
+    )
+
+
 def _fallback_verification_script(topic: str) -> str:
-    safe_topic = topic.replace('"', "'")[:80]
-    return f'''import json
+    return '''import html
+import json
 from collections import Counter
+from urllib.parse import urlparse
 
 with open("/workspace/sources.json", "r", encoding="utf-8") as f:
     sources = json.load(f)
 
-providers = Counter(s.get("provider", "web") for s in sources)
+providers = Counter(str(s.get("provider") or "web").lower() for s in sources)
 scraped = sum(1 for s in sources if s.get("scraped"))
 total_chars = sum(len(s.get("content_markdown") or s.get("snippet") or "") for s in sources)
 years = Counter(str(s.get("published_at") or "")[:4] for s in sources if s.get("published_at"))
 
-print(f"Evidence Corpus Audit: {{len(sources)}} unique sources ({{scraped}} full-text scraped)")
-print(f"Total evidence volume: {{total_chars:,}} characters across {{len(providers)}} providers")
-for prov, cnt in sorted(providers.items(), key=lambda kv: (-kv[1], kv[0])):
-    print(f"  - {{prov.upper()}}: {{cnt}} sources")
-if years:
-    top_years = ", ".join(f"{{y}}: {{c}}" for y, c in sorted(years.items()) if y.isdigit())
-    if top_years:
-        print(f"Publication years observed: {{top_years}}")
+domain_counts = Counter()
+domain_chars = Counter()
+for s in sources:
+    host = (urlparse(str(s.get("url") or "")).netloc or "").lower().strip()
+    if host.startswith("www."):
+        host = host[4:]
+    if host:
+        domain_counts[host] += 1
+        domain_chars[host] += len(s.get("content_markdown") or s.get("snippet") or "")
 
-# Build clean light-theme B3IQ SVG chart showing source distribution & evidence volume
-bars = sorted(providers.items(), key=lambda kv: (-kv[1], kv[0]))
-max_val = max((v for _, v in bars), default=1)
+print(f"Evidence Corpus Audit: {len(sources)} unique sources ({scraped} full-text scraped)")
+print(f"Total evidence volume: {total_chars:,} characters across {len(domain_counts)} domains")
+for dom, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], -domain_chars[kv[0]], kv[0]))[:6]:
+    print(f"  - {dom}: {cnt} sources ({domain_chars[dom]:,} chars)")
+if years:
+    top_years = ", ".join(f"{y}: {c}" for y, c in sorted(years.items()) if y.isdigit())
+    if top_years:
+        print(f"Publication years observed: {top_years}")
+
+def trim_label(text, max_len=24):
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 1].rsplit(" ", 1)[0]
+    if len(clipped) < max_len // 2:
+        clipped = clean[: max_len - 1]
+    return clipped.rstrip(".,;:- ") + "…"
+
+prov_labels = {"web": "Web", "arxiv": "arXiv", "hn": "Hacker News", "wikipedia": "Wikipedia"}
+bars = []
+if len(providers) >= 2 and len(domain_counts) < 3:
+    chart_title = "Evidence by source channel"
+    for prov, cnt in sorted(providers.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
+        bars.append((prov_labels.get(prov, prov.title()), cnt, f"{cnt} {'source' if cnt == 1 else 'sources'}"))
+elif len(domain_counts) >= 2:
+    chart_title = "Top source domains"
+    for dom, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], -domain_chars[kv[0]], kv[0]))[:6]:
+        bars.append((trim_label(dom, 24), cnt, f"{cnt} {'source' if cnt == 1 else 'sources'}"))
+else:
+    chart_title = "Evidence depth by source"
+    for s in sorted(sources, key=lambda x: -len(x.get("content_markdown") or x.get("snippet") or ""))[:6]:
+        chars = max(1, len(s.get("content_markdown") or s.get("snippet") or ""))
+        unit = f"{chars / 1000:.1f}k chars" if chars >= 1000 else f"{chars} chars"
+        bars.append((trim_label(s.get("title") or "Source", 24), chars, unit))
+
+max_val = max((v for _, v, _ in bars), default=1)
+width = 680
+bar_x = 186
+bar_max_w = 398
+val_x = width - 4
+row_h = 34
+top_y = 50
+height = max(124, top_y + len(bars) * row_h + 8)
 bar_rows = []
-for idx, (prov, val) in enumerate(bars):
-    y = 58 + idx * 38
-    w = max(24, int((val / max_val) * 320))
+for idx, (label, val, val_text) in enumerate(bars):
+    y = top_y + idx * row_h
+    w = max(10, int(round((val / max_val) * bar_max_w)))
+    fill = "#306aff" if idx == 0 else "rgba(63,63,70,0.78)"
     bar_rows.append(
-        f'<text x="16" y="{{y + 15}}" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">{{prov.upper()}}</text>'
-        f'<rect x="116" y="{{y}}" width="{{w}}" height="22" rx="4" fill="#306aff"/>'
-        f'<text x="{{124 + w}}" y="{{y + 15}}" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">{{val}}</text>'
+        f'<text x="0" y="{y + 15}" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">{html.escape(label)}</text>'
+        f'<rect x="{bar_x}" y="{y + 1}" width="{bar_max_w}" height="20" rx="5" fill="rgba(9,9,11,0.05)"/>'
+        f'<rect x="{bar_x}" y="{y + 1}" width="{w}" height="20" rx="5" fill="{fill}"/>'
+        f'<text x="{val_x}" y="{y + 15}" text-anchor="end" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">{html.escape(val_text)}</text>'
     )
-height = max(140, 82 + len(bars) * 38)
+
+subtitle = f"{len(sources)} primary sources · {total_chars:,} chars verified"
 svg = (
-    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 {{height}}" role="img" aria-label="Evidence source distribution">'
-    f'<rect x="0.5" y="0.5" width="519" height="{{height - 1}}" rx="8" fill="#fafafa" stroke="#e4e4e7"/>'
-    f'<text x="16" y="26" fill="#111114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Source Coverage · {safe_topic[:42]}</text>'
-    f'<text x="16" y="42" fill="#71717a" font-family="ui-monospace, monospace" font-size="10">{{len(sources)}} sources · {{total_chars:,}} chars verified in code-interpreter</text>'
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(chart_title)}">'
+    f'<text x="0" y="16" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="600">{html.escape(chart_title)}</text>'
+    f'<text x="0" y="34" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="400">{html.escape(subtitle)}</text>'
     + "".join(bar_rows)
     + "</svg>"
 )
@@ -809,11 +984,13 @@ class ResearchOrchestrator:
                         "role": "system",
                         "content": (
                             "Write a short, deterministic Python 3.12 script using only the standard library "
-                            "(json, re, math, statistics, collections) that reads /workspace/sources.json, "
+                            "(json, re, math, statistics, collections, urllib.parse, html) that reads /workspace/sources.json, "
                             "extracts or verifies quantitative claims / counts / dates / comparisons relevant to the topic, "
-                            "prints concise plain-text verification findings, AND prints a clean light-theme SVG chart "
-                            "(viewBox='0 0 520 220', bg '#fafafa', border '#e4e4e7', bars '#306aff', title '#111114', labels '#52525b') wrapped strictly between "
-                            "<!--CHART_SVG_START--> and <!--CHART_SVG_END-->. Output ONLY Python code."
+                            "prints concise plain-text verification findings, AND prints a clean multi-bar SVG chart "
+                            "(viewBox='0 0 680 240', transparent background with NO outer box rect, top-ranked bar '#306aff', "
+                            "remaining bars 'rgba(63,63,70,0.78)', primary text '#3f3f46', muted labels '#71717a', sentence-case labels, "
+                            "full non-truncated title, and ALWAYS at least 2 distinct bars—if category buckets < 2, plot top source domains or source depth) "
+                            "wrapped strictly between <!--CHART_SVG_START--> and <!--CHART_SVG_END-->. Output ONLY Python code."
                         ),
                     },
                     {
@@ -903,6 +1080,9 @@ class ResearchOrchestrator:
                     chart_svg = sanitize_svg(data)
                 elif mime == "image/png" and data:
                     chart_png_b64 = data
+
+            if not exec_err and not chart_png_b64 and is_degenerate_chart_svg(chart_svg) and len(sandbox_sources) >= 2:
+                chart_svg = build_evidence_distribution_svg(sandbox_sources)
 
             record = self.store.add_verification(
                 dossier_id,
@@ -1165,16 +1345,17 @@ class ResearchOrchestrator:
 
         if verify_with_code:
             svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 190" role="img" aria-label="Demo benchmark comparison">'
-                '<rect x="0.5" y="0.5" width="519" height="189" rx="8" fill="#fafafa" stroke="#e4e4e7"/>'
-                '<text x="16" y="28" fill="#111114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">Observed p99 Latency Reduction (Demo Preview)</text>'
-                '<text x="16" y="46" fill="#71717a" font-family="ui-monospace, monospace" font-size="10">Verified in code-interpreter (egress: deny) · -63.9% delta</text>'
-                '<text x="16" y="88" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">BASELINE</text>'
-                '<rect x="112" y="72" width="330" height="24" rx="4" fill="#d4d4d8"/>'
-                '<text x="450" y="88" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">410 ms</text>'
-                '<text x="16" y="132" fill="#52525b" font-family="ui-monospace, monospace" font-size="11" font-weight="600">TUNED</text>'
-                '<rect x="112" y="116" width="119" height="24" rx="4" fill="#306aff"/>'
-                '<text x="239" y="132" fill="#111114" font-family="ui-monospace, monospace" font-size="11" font-weight="600">148 ms</text>'
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 150" role="img" aria-label="Observed p99 latency reduction">'
+                '<text x="0" y="16" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="600">Observed p99 latency reduction</text>'
+                '<text x="0" y="34" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Demo preview · 63.9% reduction verified in sandbox</text>'
+                '<text x="0" y="75" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">Baseline</text>'
+                '<rect x="140" y="60" width="440" height="22" rx="5" fill="rgba(9,9,11,0.05)"/>'
+                '<rect x="140" y="60" width="440" height="22" rx="5" fill="rgba(63,63,70,0.78)"/>'
+                '<text x="676" y="75" text-anchor="end" fill="#71717a" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">410 ms</text>'
+                '<text x="0" y="113" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">Tuned</text>'
+                '<rect x="140" y="98" width="440" height="22" rx="5" fill="rgba(9,9,11,0.05)"/>'
+                '<rect x="140" y="98" width="159" height="22" rx="5" fill="#306aff"/>'
+                '<text x="676" y="113" text-anchor="end" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">148 ms</text>'
                 "</svg>"
             )
             self.store.add_verification(

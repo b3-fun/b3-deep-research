@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.parser import audit_citations, extract_chart_svg, parse_arxiv_output, sanitize_svg
+from app.researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
 
 ARXIV_ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -430,6 +431,40 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
         assert js.status_code == 200
         assert "./api/" in js.text
         assert js.headers["cache-control"] == "private, no-cache"
+
+        for font_path in ("/manrope.woff2", "/geist-mono.woff2"):
+            font = client.get(font_path)
+            assert font.status_code == 200
+            assert font.headers["content-type"] == "font/woff2"
+            assert font.headers["cache-control"] == "private, no-cache"
+            assert font.content[:4] == b"wOF2"
+
+
+def test_evidence_chart_never_renders_degenerate_single_bar() -> None:
+    legacy_one_bar = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 140">'
+        '<rect x="0.5" y="0.5" width="519" height="139" rx="8" fill="#fafafa" stroke="#e4e4e7"/>'
+        '<text x="16" y="26">Source Coverage · Firecracker microVM snapshot restore laten</text>'
+        '<rect x="116" y="58" width="320" height="22" rx="4" fill="#306aff"/>'
+        "</svg>"
+    )
+    assert is_degenerate_chart_svg(legacy_one_bar) is True
+
+    web_only_sources = [
+        {"provider": "web", "url": "https://aws.amazon.com/blogs/compute/firecracker", "title": "AWS Firecracker", "snippet": "a" * 300},
+        {"provider": "web", "url": "https://www.aws.amazon.com/firecracker/docs", "title": "Firecracker Docs", "snippet": "b" * 300},
+        {"provider": "web", "url": "https://github.com/firecracker-microvm/firecracker", "title": "Firecracker Repo", "snippet": "c" * 300},
+        {"provider": "web", "url": "https://fly.io/blog/firecracker-snapshots", "title": "Fly Snapshots", "snippet": "d" * 300},
+        {"provider": "web", "url": "https://e2b.dev/blog/microvm-latency", "title": "E2B Latency", "snippet": "e" * 300},
+    ]
+    svg = build_evidence_distribution_svg(web_only_sources)
+    assert is_degenerate_chart_svg(svg) is False
+    assert "Top source domains" in svg
+    assert "Source Coverage ·" not in svg
+    assert "#306aff" in svg
+    assert "rgba(63,63,70,0.78)" in svg
+    assert "aws.amazon.com" in svg
+    assert "github.com" in svg
 
 
 def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) -> None:
