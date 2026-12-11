@@ -769,7 +769,7 @@ function buildClientEvidenceChart(dossier) {
     heading = "Top source domains";
     bars = [...domainCounts.entries()]
       .sort((a, b) => b[1] - a[1] || (domainChars.get(b[0]) || 0) - (domainChars.get(a[0]) || 0) || a[0].localeCompare(b[0]))
-      .slice(0, 6)
+      .slice(0, 5)
       .map(([dom, cnt]) => ({
         label: trimLabel(dom, 24),
         value: cnt,
@@ -779,7 +779,7 @@ function buildClientEvidenceChart(dossier) {
     heading = "Evidence depth by source";
     bars = [...sources]
       .sort((a, b) => (b.content_markdown || b.snippet || "").length - (a.content_markdown || a.snippet || "").length)
-      .slice(0, 6)
+      .slice(0, 5)
       .map((s) => {
         const chars = Math.max(1, (s.content_markdown || s.snippet || "").length);
         return {
@@ -791,13 +791,13 @@ function buildClientEvidenceChart(dossier) {
   }
 
   const maxVal = Math.max(1, ...bars.map((b) => b.value));
-  const width = 680;
-  const barX = 186;
-  const barMaxW = 398;
+  const width = 880;
+  const barX = 172;
+  const barMaxW = 610;
   const valX = width - 4;
-  const rowH = 34;
-  const topY = 48;
-  const height = Math.max(120, topY + bars.length * rowH + 6);
+  const rowH = 26;
+  const topY = 38;
+  const height = Math.max(110, topY + bars.length * rowH + 4);
 
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -810,29 +810,29 @@ function buildClientEvidenceChart(dossier) {
     t.setAttribute("y", String(y));
     t.setAttribute("fill", opts.fill || "var(--app-ptext)");
     t.setAttribute("font-family", "var(--b3-font-sans)");
-    t.setAttribute("font-size", String(opts.size || 12.5));
+    t.setAttribute("font-size", String(opts.size || 12));
     t.setAttribute("font-weight", String(opts.weight || 500));
     if (opts.anchor) t.setAttribute("text-anchor", opts.anchor);
     t.textContent = text;
     return t;
   };
 
-  svg.appendChild(mkText(0, 15, heading, { size: 13.5, weight: 600, fill: "var(--app-ptext)" }));
+  svg.appendChild(mkText(0, 14, heading, { size: 13, weight: 600, fill: "var(--app-ptext)" }));
   const subText = `${sources.length} primary sources · ${domainCounts.size || 1} ${domainCounts.size === 1 ? "domain" : "domains"} · ${totalChars.toLocaleString()} chars`;
-  svg.appendChild(mkText(0, 33, subText, { size: 12, weight: 400, fill: "var(--app-stext)" }));
+  svg.appendChild(mkText(0, 29, subText, { size: 11.5, weight: 400, fill: "var(--app-stext)" }));
 
   bars.forEach((b, idx) => {
     const y = topY + idx * rowH;
     const barW = Math.max(10, Math.round((b.value / maxVal) * barMaxW));
 
-    svg.appendChild(mkText(0, y + 15, b.label, { size: 12.5, weight: 500, fill: "var(--app-ptext)" }));
+    svg.appendChild(mkText(0, y + 12, b.label, { size: 12, weight: 500, fill: "var(--app-ptext)" }));
 
     const track = document.createElementNS(SVG_NS, "rect");
     track.setAttribute("x", String(barX));
     track.setAttribute("y", String(y + 1));
     track.setAttribute("width", String(barMaxW));
-    track.setAttribute("height", "20");
-    track.setAttribute("rx", "5");
+    track.setAttribute("height", "15");
+    track.setAttribute("rx", "4");
     track.setAttribute("fill", "var(--app-track)");
     svg.appendChild(track);
 
@@ -840,14 +840,14 @@ function buildClientEvidenceChart(dossier) {
     bar.setAttribute("x", String(barX));
     bar.setAttribute("y", String(y + 1));
     bar.setAttribute("width", String(barW));
-    bar.setAttribute("height", "20");
-    bar.setAttribute("rx", "5");
+    bar.setAttribute("height", "15");
+    bar.setAttribute("rx", "4");
     bar.setAttribute("fill", idx === 0 ? "var(--hp4-accent)" : "var(--hp4-data-mass)");
     svg.appendChild(bar);
 
     svg.appendChild(
-      mkText(valX, y + 15, b.valueText, {
-        size: 12,
+      mkText(valX, y + 12, b.valueText, {
+        size: 11.5,
         weight: idx === 0 ? 600 : 500,
         fill: idx === 0 ? "var(--app-ptext)" : "var(--app-stext)",
         anchor: "end",
