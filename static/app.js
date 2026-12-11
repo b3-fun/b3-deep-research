@@ -24,8 +24,7 @@ const els = {
   dossierList: document.getElementById("dossier-list"),
   dossierCount: document.getElementById("dossier-count"),
   topbarTitle: document.getElementById("topbar-title"),
-  demoBadge: document.getElementById("demo-badge"),
-  connectionPill: document.getElementById("connection-pill"),
+  connectionStatus: document.getElementById("connection-status"),
   connectionDot: document.getElementById("connection-dot"),
   connectionLabel: document.getElementById("connection-label"),
 
@@ -37,14 +36,11 @@ const els = {
   btnStartLabel: document.getElementById("btn-start-label"),
 
   dossierView: document.getElementById("dossier-view"),
-  dossierBadges: document.getElementById("dossier-badges"),
   dossierTitle: document.getElementById("dossier-title"),
   dossierTopic: document.getElementById("dossier-topic"),
   dossierError: document.getElementById("dossier-error"),
   errorTitle: document.getElementById("error-title"),
   errorDetail: document.getElementById("error-detail"),
-  stageSummary: document.getElementById("stage-summary"),
-  stageSummaryText: document.getElementById("stage-summary-text"),
   stageRail: document.getElementById("stage-rail"),
 
   metricSources: document.getElementById("metric-sources"),
@@ -54,6 +50,8 @@ const els = {
 
   btnRenderCard: document.getElementById("btn-render-card"),
   btnRenderLabel: document.getElementById("btn-render-label"),
+  exportMenu: document.getElementById("dossier-export-menu"),
+  btnCopyLink: document.getElementById("btn-copy-link"),
   btnCopyMd: document.getElementById("btn-copy-md"),
   btnExportMd: document.getElementById("btn-export-md"),
   btnExportJson: document.getElementById("btn-export-json"),
@@ -233,21 +231,16 @@ async function loadConfig() {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
     const isDemo = Boolean(cfg.demo_mode);
-    els.demoBadge.hidden = !isDemo;
     if (isDemo) {
-      els.connectionLabel.textContent = "Demo preview";
-      els.connectionDot.style.background = "var(--hp4-warm)";
-      els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-warm-soft)";
+      els.connectionStatus.dataset.tone = "warning";
+      els.connectionLabel.textContent = "Demo";
     } else {
-      els.connectionLabel.textContent = "Connected";
-      els.connectionDot.style.background = "var(--hp4-live)";
-      els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-live-soft)";
+      els.connectionStatus.dataset.tone = "live";
+      els.connectionLabel.textContent = "Ready";
     }
   } catch {
-    els.demoBadge.hidden = true;
+    els.connectionStatus.dataset.tone = "error";
     els.connectionLabel.textContent = "Offline";
-    els.connectionDot.style.background = "var(--hp4-red-500)";
-    els.connectionDot.style.boxShadow = "0 0 0 2px var(--hp4-danger-soft)";
   }
 }
 
@@ -278,6 +271,7 @@ function syncPrimaryCta(isDossierView) {
 
 async function openDossier(id, { attachStream = true } = {}) {
   closeStream();
+  closeExportMenu();
   state.activeId = id;
   state.sourceFilter = "all";
   closeMobileSidebar();
@@ -287,6 +281,9 @@ async function openDossier(id, { attachStream = true } = {}) {
     els.composerView.hidden = true;
     els.dossierView.hidden = false;
     syncPrimaryCta(true);
+    try {
+      window.history.replaceState(null, "", `#dossier=${encodeURIComponent(id)}`);
+    } catch { /* ignore */ }
     renderSidebarList();
     renderDossier();
 
@@ -301,15 +298,23 @@ async function openDossier(id, { attachStream = true } = {}) {
 
 function showComposer() {
   closeStream();
+  closeExportMenu();
   state.activeId = null;
   state.activeDossier = null;
   els.dossierView.hidden = true;
   els.composerView.hidden = false;
   syncPrimaryCta(false);
   els.topbarTitle.textContent = "New brief";
+  try {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  } catch { /* ignore */ }
   renderSidebarList();
   closeMobileSidebar();
   els.topicInput.focus();
+}
+
+function closeExportMenu() {
+  if (els.exportMenu) els.exportMenu.open = false;
 }
 
 // ------------------------------------------------------------------
@@ -546,29 +551,31 @@ function renderDossier() {
   const d = state.activeDossier;
   if (!d) return;
 
-  // Quiet breadcrumb — NEVER repeat the dossier title in the topbar
-  els.topbarTitle.textContent = "Dossiers";
+  // Quiet topbar context — current report date or clean "Dossier"
+  const reportDate = formatShortDate(d.created_at);
+  els.topbarTitle.textContent = reportDate || "Dossier";
 
   const fullTitle = d.title || d.topic || "Research dossier";
   els.dossierTitle.textContent = fullTitle;
 
-  const distinctSub = pickDistinctSubtitle(fullTitle, d.topic, d.angle);
-  if (distinctSub) {
-    els.dossierTopic.hidden = false;
-    els.dossierTopic.textContent = distinctSub;
-  } else {
-    els.dossierTopic.hidden = true;
-    els.dossierTopic.textContent = "";
-  }
-
-  // Clean sentence-case status pills with 12px SVG icons (ZERO dots, ZERO ALL-CAPS)
-  els.dossierBadges.replaceChildren();
+  const elapsedMs = d.telemetry && d.telemetry.elapsed_ms;
+  const elapsedSec = elapsedMs ? (elapsedMs / 1000).toFixed(1) : "";
+  const depthLabel = (d.depth || "deep") === "quick" ? "Quick" : "Deep";
   const st = dossierStatusMeta(d.status);
-  els.dossierBadges.appendChild(makePill(st.label, { tone: st.tone, icon: st.icon, spin: st.spin }));
-  els.dossierBadges.appendChild(makePill((d.depth || "deep") === "quick" ? "Quick" : "Deep", { tone: "quiet" }));
-  if (d.demo_mode) {
-    els.dossierBadges.appendChild(makePill("Demo preview", { tone: "warning" }));
+  const demoSuffix = d.demo_mode ? " · Demo" : "";
+
+  // Clean 1-line subtitle: concise thesis sentence OR "Deep · Completed in 30.1s"
+  const distinctSub = pickDistinctSubtitle(fullTitle, d.topic, d.angle);
+  let subtitleText = "";
+  if (d.status === "completed") {
+    subtitleText = distinctSub
+      ? trimLabel(distinctSub, 120)
+      : `${depthLabel} · Completed${elapsedSec ? ` in ${elapsedSec}s` : ""}${demoSuffix}`;
+  } else {
+    subtitleText = `${depthLabel} · ${st.label}${demoSuffix}`;
   }
+  els.dossierTopic.hidden = !subtitleText;
+  els.dossierTopic.textContent = subtitleText;
 
   // Export links (strictly relative)
   els.btnExportMd.href = `./api/dossiers/${encodeURIComponent(d.id)}/export.md`;
@@ -583,18 +590,10 @@ function renderDossier() {
     els.dossierError.hidden = true;
   }
 
-  // Pipeline Bar: collapse to 1-line verified indicator when completed; expand while running/failed
-  const elapsedMs = d.telemetry && d.telemetry.elapsed_ms;
-  const elapsedText = elapsedMs ? `${(elapsedMs / 1000).toFixed(1)}s` : "";
-
+  // Live 5-Stage Pipeline Rail: shown ONLY while running / queued / failed
   if (d.status === "completed") {
     els.stageRail.hidden = true;
-    els.stageSummary.hidden = false;
-    els.stageSummaryText.textContent = elapsedText
-      ? `5/5 stages verified · ${elapsedText}`
-      : "5/5 stages verified";
   } else {
-    els.stageSummary.hidden = true;
     els.stageRail.hidden = false;
     const seenTypes = new Set((d.events || []).map((e) => e.type));
     const stages = ["plan", "source", "scrape", "code_verify", "section"];
@@ -612,7 +611,7 @@ function renderDossier() {
     });
   }
 
-  // Unified KPI Strip (Manrope 600 28px proportional figures)
+  // Unified KPI Strip (Manrope 600 proportional figures with tabular-nums)
   const sources = d.sources || [];
   const stats = d.citation_stats || {};
   const verifs = d.verifications || [];
@@ -624,7 +623,7 @@ function renderDossier() {
   } else {
     els.metricSandbox.textContent = d.verify_with_code ? (d.status === "running" ? "Pending" : "Skipped") : "Off";
   }
-  els.metricElapsed.textContent = elapsedText || (d.status === "running" ? "Live…" : "—");
+  els.metricElapsed.textContent = elapsedSec ? `${elapsedSec} s` : (d.status === "running" ? "Live…" : "—");
 
   els.tabEventsCount.textContent = String((d.events || []).length);
   els.tabSourcesCount.textContent = String(sources.length);
@@ -687,7 +686,7 @@ function renderBriefingStrip(d) {
     const body = document.createElement("div");
     body.className = "render-strip-body";
     const img = document.createElement("img");
-    img.className = "render-preview-img";
+    img.className = "render-preview-img b3-media-frame";
     img.src = latest.artifact_url;
     img.alt = `Rendered executive briefing card for ${d.title}`;
     body.appendChild(img);
@@ -1010,13 +1009,10 @@ function renderInlineChart(d) {
   });
 
   if (overflowDomains.length > 0) {
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "coverage-more tabular-nums";
-    moreBtn.textContent = `+${overflowDomains.length} more`;
-    moreBtn.title = "View all captured sources";
-    moreBtn.addEventListener("click", () => setActiveTab("sources"));
-    chips.appendChild(moreBtn);
+    const moreSpan = document.createElement("span");
+    moreSpan.className = "coverage-more tabular-nums";
+    moreSpan.textContent = `+${overflowDomains.length} more`;
+    chips.appendChild(moreSpan);
   }
 
   els.inlineChartBox.append(head, bar, chips);
@@ -1056,7 +1052,7 @@ function renderReportProse(d) {
       d.status === "running" || d.status === "queued"
         ? "Research pipeline is gathering primary sources and synthesizing grounded evidence…"
         : d.status === "failed"
-          ? "Report could not be generated because an upstream call failed. See error details above or inspect the Pipeline & Trace tab."
+          ? "Report could not be generated because an upstream call failed. See error details above or inspect the Trace tab."
           : "No report text recorded.";
     els.reportProse.appendChild(p);
     return;
@@ -1614,6 +1610,17 @@ function formatShortTime(iso) {
   }
 }
 
+function formatShortDate(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
 function closeMobileSidebar() {
   els.sidebar.classList.remove("open");
   els.sidebarBackdrop.hidden = true;
@@ -1689,9 +1696,17 @@ document.querySelectorAll(".prompt-pill").forEach((btn) => {
 els.btnNew.addEventListener("click", showComposer);
 els.btnTheme.addEventListener("click", toggleTheme);
 
-els.stageSummary.addEventListener("click", () => {
-  setActiveTab("timeline");
+// Close Export menu cleanly on outside click or item selection
+document.addEventListener("click", (e) => {
+  if (els.exportMenu && els.exportMenu.open && !els.exportMenu.contains(e.target)) {
+    closeExportMenu();
+  }
 });
+if (els.exportMenu) {
+  els.exportMenu.querySelectorAll(".b3-menu-item").forEach((item) => {
+    item.addEventListener("click", () => closeExportMenu());
+  });
+}
 
 window.addEventListener("storage", (e) => {
   if (e.key === "b3dr-color-scheme") applyTheme(e.newValue);
@@ -1712,6 +1727,17 @@ els.searchInput.addEventListener("input", () => {
 
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+});
+
+els.btnCopyLink.addEventListener("click", async () => {
+  if (!state.activeDossier) return;
+  const shareUrl = `${window.location.origin}${window.location.pathname}#dossier=${encodeURIComponent(state.activeDossier.id)}`;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    toast("Copied dossier link");
+  } catch {
+    toast("Clipboard copy unavailable in this browser context");
+  }
 });
 
 els.btnCopyMd.addEventListener("click", async () => {
@@ -1763,12 +1789,13 @@ els.btnDelete.addEventListener("click", async () => {
   }
 });
 
-// Keyboard shortcuts (/ focus search, n new research, Escape close mobile menu)
+// Keyboard shortcuts (/ focus search, n new research, Escape close menus/mobile sidebar)
 document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
   const typing = tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable;
   if (e.key === "Escape") {
     closeMobileSidebar();
+    closeExportMenu();
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1781,12 +1808,18 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Boot: auto-load the latest completed dossier when SQLite already has saved runs
+// Boot: open hash-linked dossier if valid, else latest completed dossier
 async function boot() {
   applyTheme(safeStorageGet("b3dr-color-scheme"));
   syncPrimaryCta(false);
   void loadConfig();
   const dossiers = await loadDossiers();
+  const hashMatch = window.location.hash.match(/^#dossier=([^&]+)/);
+  const hashId = hashMatch ? decodeURIComponent(hashMatch[1]) : null;
+  if (hashId && dossiers.some((d) => d.id === hashId)) {
+    await openDossier(hashId, { attachStream: false });
+    return;
+  }
   const latestCompleted = dossiers.find((d) => d.status === "completed");
   if (latestCompleted && !state.activeId) {
     await openDossier(latestCompleted.id, { attachStream: false });
