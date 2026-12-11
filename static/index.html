@@ -56,7 +56,7 @@
       </div>
 
       <nav class="dossier-list" id="dossier-list" aria-label="Dossier history">
-        <div class="empty-list">No dossiers yet. Start a research run to build your library.</div>
+        <div class="empty-list">No dossiers yet.</div>
       </nav>
 
       <div class="sidebar-footer">
@@ -64,7 +64,7 @@
           <span class="status-dot ok" aria-hidden="true"></span>
           <span id="runtime-mode-label">B3IQ Sandbox Grant · 0 Keys</span>
         </div>
-        <div class="runtime-model" id="runtime-model-label">b3iq/default</div>
+        <div class="runtime-model" id="runtime-model-label">b3os/default</div>
       </div>
     </aside>
 
@@ -107,9 +107,7 @@
             <span class="eyebrow">MULTI-SOURCE VERIFIED RESEARCH</span>
             <h1>Investigate any technical topic with verified code and live citations.</h1>
             <p class="hero-sub">
-              Decomposes your question, queries Web, arXiv, Wikipedia, and Hacker News in parallel,
-              scrapes primary pages via B3IQ Routines, verifies numbers in an isolated
-              <code>code-interpreter</code> sandbox, and saves searchable dossiers to SQLite.
+              Queries Web, arXiv, Wikipedia, and Hacker News in parallel, scrapes primary pages via B3IQ Routines, verifies numbers in isolated Python, and indexes dossiers in SQLite FTS5.
             </p>
           </div>
 
@@ -118,7 +116,7 @@
             <textarea
               id="topic-input"
               rows="3"
-              placeholder="Ask a technical, architectural, market, or scientific research question… (Enter to run, Shift+Enter for newline)"
+              placeholder="Ask a technical, market, or scientific research question… (Enter to run)"
               required
               minlength="3"
               maxlength="600"
@@ -193,7 +191,7 @@
           <div class="arch-strip">
             <div class="arch-cell">
               <span class="eyebrow">INFERENCE</span>
-              <strong>b3iq/default</strong>
+              <strong>b3os/default</strong>
               <span>Query planning &amp; grounded synthesis</span>
             </div>
             <div class="arch-cell">

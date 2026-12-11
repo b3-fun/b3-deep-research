@@ -330,11 +330,11 @@ pre,
 }
 
 .topbar {
-  height: 54px;
+  min-height: 54px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
-  padding: 0 20px;
+  padding: 8px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -731,12 +731,16 @@ a:focus-visible {
   font-size: clamp(22px, 2.5vw, 28px);
   line-height: 1.18;
   letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: break-word;
 }
 
 .dossier-topic {
   margin: 0;
   color: var(--text-secondary);
   font-size: 13.5px;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
 }
 
 .dossier-actions {
@@ -857,6 +861,8 @@ a:focus-visible {
 .tabs-bar {
   margin-top: 20px;
   display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
   gap: 4px;
   padding: 4px;
   background: var(--bg-surface);
@@ -874,6 +880,7 @@ a:focus-visible {
   font-size: 13px;
   font-weight: 550;
   cursor: pointer;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -948,6 +955,7 @@ a:focus-visible {
   font-size: 15px;
   line-height: 1.7;
   color: var(--text-primary);
+  overflow-wrap: break-word;
 }
 
 .report-prose h1,
@@ -1055,9 +1063,9 @@ a:focus-visible {
   align-items: center;
   justify-content: center;
   margin: 0 2px;
-  padding: 0 5px;
+  padding: 1px 5px;
   min-width: 22px;
-  height: 19px;
+  min-height: 19px;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;

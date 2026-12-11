@@ -1,6 +1,14 @@
 # b3-deep-research
 
-[![Deploy on B3IQ](https://b3iq.org/button.svg)](https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research)
+<a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/deploy-on-b3iq-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/deploy-on-b3iq-light.svg" />
+    <img alt="Deploy on B3IQ" src="./assets/deploy-on-b3iq-dark.svg" height="36" />
+  </picture>
+</a>
+
+![deep-research B3IQ Architecture](./assets/architecture.svg)
 
 Multi-source research studio running on B3IQ with zero external API keys.
 
@@ -20,7 +28,7 @@ Inside B3IQ, `b3iq.yaml` provisions the `studio` service, the `gather-sources` r
 
 | Capability | B3IQ primitive | How this app uses it |
 | --- | --- | --- |
-| Planning & synthesis | `POST /v1/infer/chat/completions` (`b3iq/default`) | Breaks prompts into sub-questions, generates Python verification scripts, and writes grounded reports with `[1]`..`[N]` citations. |
+| Planning & synthesis | `POST /v1/infer/chat/completions` (`b3os/default`) | Breaks prompts into sub-questions, generates Python verification scripts, and writes grounded reports with `[1]`..`[N]` citations. |
 | Web discovery | `POST /v1/vision/search` | Finds primary documentation, benchmarks, and engineering posts. |
 | Parallel page scraping | `routines/gather-sources.yaml` (`vision/scrape@1`) | Scrapes up to 8 candidate URLs at concurrency 4 in one ephemeral routine run. |
 | Academic & community sources | `POST /v1/actions/call` | Calls keyless packs `io.b3os/arxiv`, `io.b3os/wikipedia`, and `io.b3os/hacker-news`. |

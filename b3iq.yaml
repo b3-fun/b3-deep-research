@@ -1,10 +1,10 @@
 version: 1
-name: b3-deep-research
+name: deep-research
 description: Multi-source Deep Research Studio running on B3IQ inference, Browsers/Vision, keyless knowledge packs, routines, isolated code-interpreter hands sandboxes, Render briefing cards, and SQLite FTS5 storage with zero external API keys.
 
 infer:
   models:
-    - id: b3iq/default
+    - id: b3os/default
       kind: chat
       needs: [tools]
       min_context_tokens: 16384
@@ -21,7 +21,7 @@ routines:
 sandboxes:
   - name: hands
     template: code-interpreter
-    vcpu: 2
+    vcpu: 1
     memory_mib: 1024
 
 volumes:
@@ -45,7 +45,7 @@ services:
       - { volume: dossiers, path: /data }
     env:
       DATA_DIR: /data
-      B3IQ_MODEL: b3iq/default
+      B3IQ_MODEL: b3os/default
       PYTHONUNBUFFERED: "1"
     ports:
       - { port: 8000, access: public, first_byte_s: 95 }
@@ -55,7 +55,7 @@ services:
     vcpu: 2
     memory_mib: 2048
     uses:
-      - model/b3iq/default
+      - model/b3os/default
       - vision
       - render
       - pack/io.b3os/arxiv

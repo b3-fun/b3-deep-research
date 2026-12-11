@@ -155,8 +155,9 @@ class MockB3IQGateway:
             )
 
         if path == "/v1/actions/call":
-            ref = (body_json or {}).get("ref", "")
-            if ref == "io.b3os/arxiv/search":
+            ref = str((body_json or {}).get("ref") or "")
+            base_ref = ref.split("@", 1)[0]
+            if base_ref == "io.b3os/arxiv/search":
                 return httpx.Response(
                     200,
                     json={
@@ -166,7 +167,7 @@ class MockB3IQGateway:
                         "timing": {"total_ms": 95},
                     },
                 )
-            if ref == "io.b3os/wikipedia/search":
+            if base_ref == "io.b3os/wikipedia/search":
                 return httpx.Response(
                     200,
                     json={
@@ -187,7 +188,7 @@ class MockB3IQGateway:
                         "timing": {"total_ms": 50},
                     },
                 )
-            if ref == "io.b3os/wikipedia/get-summary":
+            if base_ref == "io.b3os/wikipedia/get-summary":
                 return httpx.Response(
                     200,
                     json={
@@ -204,7 +205,7 @@ class MockB3IQGateway:
                         "timing": {"total_ms": 40},
                     },
                 )
-            if ref == "io.b3os/hacker-news/search":
+            if base_ref == "io.b3os/hacker-news/search":
                 return httpx.Response(
                     200,
                     json={
@@ -351,7 +352,7 @@ def make_settings(tmp_path: Path, *, demo_mode: bool = False) -> Settings:
         app_name="b3-deep-research",
         b3iq_api_url="http://127.0.0.1:7700",
         b3iq_api_key=None,
-        b3iq_model="b3iq/default",
+        b3iq_model="b3os/default",
         b3iq_sandbox_id="sbx_head_01",
         data_dir=tmp_path,
         db_path=tmp_path / "research.db",
@@ -448,16 +449,23 @@ def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) ->
         assert dossier["citation_stats"]["unique_citations"] >= 3
         assert dossier["citation_stats"]["invalid_indices"] == []
 
-        # Verify Head & Hands security isolation contract
+        # Verify Head & Hands security isolation & warm-pool size contract
         assert len(gw.created_sandboxes) == 1
         sbx_req = gw.created_sandboxes[0]
         assert sbx_req["template"] == "code-interpreter"
+        assert sbx_req["vcpu"] == 1
+        assert sbx_req["memory_mib"] == 1024
         assert sbx_req["egress"] == {"mode": "deny"}
         assert "secrets" not in sbx_req
         assert "api" not in sbx_req
         assert "env" not in sbx_req
         # Verify hands sandbox was cleanly torn down
         assert gw.deleted_sandboxes == ["sbx_01handsmock00000000000000"]
+
+        # Verify every /v1/actions/call sends @1 versioned refs
+        action_calls = [c for c in gw.calls if c["path"] == "/v1/actions/call"]
+        assert len(action_calls) >= 4
+        assert all(str(c["json"]["ref"]).endswith("@1") for c in action_calls)
 
         # Verify sanitized chart SVG stored
         assert len(dossier["verifications"]) == 1
@@ -505,6 +513,11 @@ def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) ->
         rdata = rendered.json()
         assert rdata["render_id"] == "shot_01test00000000000000000000"
         assert rdata["artifact_url"] == "https://usercontent.b3os.org/a/test/briefing.png"
+        shot_calls = [c for c in gw.calls if c["path"] == "/v1/render/screenshots"]
+        assert len(shot_calls) == 1
+        assert shot_calls[0]["json"]["dpr"] == 2
+        assert "device_scale_factor" not in shot_calls[0]["json"]
+        assert shot_calls[0]["json"]["style"] == {"background": "auto", "frame": "browser"}
 
         # Verify Delete
         deleted = client.delete(f"/api/dossiers/{dossier_id}")
@@ -609,17 +622,19 @@ def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path:
         assert gw.deleted_sandboxes == ["sbx_01handsmock00000000000000"]
         assert dossier["verifications"][0]["error"]["code"] == "kernel_crash"
 
-        # Video render targets self sandbox briefing route
+        # Video render uses live B3IQ Render VideoCreateRequest contract
         vid = client.post(f"/api/dossiers/{dossier_id}/render", json={"mode": "video"})
         assert vid.status_code == 200
         assert vid.json()["render_id"] == "vid_01test00000000000000000000"
         video_calls = [c for c in gw.calls if c["path"] == "/v1/render/videos"]
         assert len(video_calls) == 1
-        assert video_calls[0]["json"]["source"] == {
-            "sandbox": "self",
-            "port": 8000,
-            "path": f"/dossiers/{dossier_id}/briefing",
-        }
+        vbody = video_calls[0]["json"]
+        assert vbody["source"]["url"].endswith(f"/dossiers/{dossier_id}/briefing")
+        assert isinstance(vbody["beats"], list) and len(vbody["beats"]) >= 1
+        assert vbody["style"] == {"background": "auto", "frame": "browser"}
+        assert "scroll" not in vbody
+        assert "goal" not in vbody
+        assert "sandbox" not in vbody["source"]
 
 
 def test_eval_cases_jsonl_is_well_formed() -> None:

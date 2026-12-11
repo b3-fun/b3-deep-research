@@ -531,7 +531,7 @@ class ResearchOrchestrator:
         async def fetch_arxiv() -> list[dict[str, Any]]:
             try:
                 res = await self.client.call_action(
-                    "io.b3os/arxiv/search",
+                    "io.b3os/arxiv/search@1",
                     {
                         "query": plan["arxiv_query"],
                         "max_results": 4 if depth == "quick" else 6,
@@ -550,7 +550,7 @@ class ResearchOrchestrator:
             for q in plan["wikipedia_queries"]:
                 try:
                     res = await self.client.call_action(
-                        "io.b3os/wikipedia/search",
+                        "io.b3os/wikipedia/search@1",
                         {"query": q, "limit": 3},
                         traceparent=traceparent,
                     )
@@ -561,7 +561,7 @@ class ResearchOrchestrator:
                         seen_titles.add(h["title"])
                         try:
                             sum_res = await self.client.call_action(
-                                "io.b3os/wikipedia/get-summary",
+                                "io.b3os/wikipedia/get-summary@1",
                                 {"title": h["title"]},
                                 traceparent=traceparent,
                             )
@@ -586,7 +586,7 @@ class ResearchOrchestrator:
         async def fetch_hn() -> list[dict[str, Any]]:
             try:
                 res = await self.client.call_action(
-                    "io.b3os/hacker-news/search",
+                    "io.b3os/hacker-news/search@1",
                     {
                         "query": plan["hn_query"],
                         "hits_per_page": 5 if depth == "quick" else 8,
@@ -845,7 +845,7 @@ class ResearchOrchestrator:
         sandbox_id: str | None = None
         try:
             sbx = await self.client.create_hands_sandbox(
-                vcpu=2,
+                vcpu=1,
                 memory_mib=1024,
                 timeout_s=180,
                 metadata={"dossier_id": dossier_id},

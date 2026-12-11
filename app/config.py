@@ -51,7 +51,7 @@ def load_settings() -> Settings:
     model = (
         os.getenv("B3IQ_MODEL")
         or os.getenv("B3OS_MODEL")
-        or "b3iq/default"
+        or "b3os/default"
     ).strip()
     sandbox_id = (
         os.getenv("B3IQ_SANDBOX_ID")

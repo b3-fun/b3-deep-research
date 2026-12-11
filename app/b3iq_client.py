@@ -9,6 +9,14 @@ import httpx
 from .config import Settings
 
 TERMINAL_RUN_STATUSES = frozenset({"succeeded", "failed", "canceled", "cancelled"})
+DEFAULT_ACTION_MAJOR = "1"
+
+
+def normalize_action_ref(ref: str) -> str:
+    cleaned = ref.strip()
+    if "@" in cleaned:
+        return cleaned
+    return f"{cleaned}@{DEFAULT_ACTION_MAJOR}"
 
 
 class B3IQError(Exception):
@@ -272,7 +280,7 @@ class B3IQClient:
         return await self._request(
             "POST",
             "/v1/actions/call",
-            json_body={"ref": ref, "input": input_data},
+            json_body={"ref": normalize_action_ref(ref), "input": input_data},
             timeout_s=timeout_s,
             traceparent=traceparent,
         )
@@ -280,7 +288,7 @@ class B3IQClient:
     async def create_hands_sandbox(
         self,
         *,
-        vcpu: int = 2,
+        vcpu: int = 1,
         memory_mib: int = 1024,
         timeout_s: int = 180,
         metadata: dict[str, str] | None = None,
@@ -288,8 +296,8 @@ class B3IQClient:
     ) -> dict[str, Any]:
         """Spawn an isolated code-interpreter hands sandbox: egress deny, no secrets, no grant."""
         tags = {
-            "b3iq.item": "sandbox/hands",
-            "b3iq.app": self.settings.app_name,
+            "b3os.item": "sandbox/hands",
+            "b3os.app": "deep-research",
         }
         if self.settings.b3iq_sandbox_id:
             tags["head"] = self.settings.b3iq_sandbox_id
@@ -369,6 +377,7 @@ class B3IQClient:
         dpr: int = 2,
         fmt: str = "png",
         theme: str = "dark",
+        style: dict[str, Any] | None = None,
         metadata: dict[str, str] | None = None,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
@@ -378,6 +387,7 @@ class B3IQClient:
             "dpr": dpr,
             "format": fmt,
             "theme": theme,
+            "style": style if style is not None else {"background": "auto", "frame": "browser"},
         }
         if metadata:
             payload["metadata"] = metadata
@@ -392,18 +402,32 @@ class B3IQClient:
     async def render_video(
         self,
         *,
-        path: str,
-        port: int = 8000,
-        goal: str | None = None,
+        source_url: str,
+        title: str | None = None,
+        style: dict[str, Any] | None = None,
         metadata: dict[str, str] | None = None,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
+        beats = [
+            {
+                "title": "Executive Overview",
+                "say": title or "Executive research briefing overview.",
+                "do": [{"kind": "wait", "ms": 800}],
+                "hold_ms": 1200,
+            },
+            {
+                "title": "Evidence & Sources",
+                "do": [{"kind": "scroll", "by": {"x": 0, "y": 320}}],
+                "hold_ms": 1200,
+            },
+        ]
         payload: dict[str, Any] = {
-            "source": {"sandbox": "self", "port": port, "path": path},
-            "scroll": "comfortable",
+            "source": {"url": source_url},
+            "beats": beats,
+            "voice": None,
+            "style": style if style is not None else {"background": "auto", "frame": "browser"},
+            "formats": ["mp4", "gif", "poster"],
         }
-        if goal:
-            payload["goal"] = goal
         if metadata:
             payload["metadata"] = metadata
         return await self._request(

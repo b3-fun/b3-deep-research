@@ -8,6 +8,7 @@ const state = {
   activeTab: "report",
   sourceFilter: "all",
   eventSource: null,
+  pollTimer: null,
   searchQuery: "",
   searchTimer: null,
   config: null,
@@ -158,7 +159,7 @@ async function loadConfig() {
   try {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
-    els.runtimeModelLabel.textContent = cfg.model || "b3iq/default";
+    els.runtimeModelLabel.textContent = cfg.model || "b3os/default";
     if (cfg.demo_mode) {
       els.demoBadge.hidden = false;
       els.runtimeModeLabel.textContent = "DEMO_MODE=1 · Offline Preview";
@@ -178,8 +179,10 @@ async function loadDossiers(q = state.searchQuery) {
     const data = await apiFetch(`./api/dossiers${qs}`);
     state.dossiers = data.items || [];
     renderSidebarList();
+    return state.dossiers;
   } catch (err) {
     toast(`Failed to load dossiers: ${err.message}`);
+    return [];
   }
 }
 
@@ -217,12 +220,16 @@ function showComposer() {
 }
 
 // ------------------------------------------------------------------
-// SSE Live Stream
+// SSE Live Stream + Polling Fallback
 // ------------------------------------------------------------------
 function closeStream() {
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
+  }
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
   }
 }
 
@@ -247,7 +254,6 @@ function attachSse(id, afterSeq = 0) {
   }
 
   es.onerror = () => {
-    // Reconnect cleanly or stop once completed
     if (
       state.activeDossier &&
       ["completed", "failed", "canceled"].includes(state.activeDossier.status)
@@ -255,6 +261,29 @@ function attachSse(id, afterSeq = 0) {
       closeStream();
     }
   };
+
+  // Lightweight polling fallback guarantees live updates behind SSE-buffering proxies.
+  state.pollTimer = setInterval(async () => {
+    if (state.activeId !== id) {
+      closeStream();
+      return;
+    }
+    try {
+      const latest = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
+      if (state.activeId !== id) return;
+      state.activeDossier = latest;
+      renderDossier();
+      if (["completed", "failed", "canceled"].includes(latest.status)) {
+        closeStream();
+        void loadDossiers();
+        if (latest.status === "completed") {
+          toast("Research dossier completed");
+        }
+      }
+    } catch {
+      // ignore transient poll errors while SSE is active
+    }
+  }, 1200);
 }
 
 function handleLiveEvent(evt) {
@@ -321,7 +350,7 @@ function renderSidebarList() {
     empty.className = "empty-list";
     empty.textContent = state.searchQuery
       ? `No dossiers match "${state.searchQuery}".`
-      : "No dossiers yet. Start a research run to build your library.";
+      : "No dossiers yet.";
     els.dossierList.appendChild(empty);
     return;
   }
@@ -984,7 +1013,7 @@ function summarizeEvent(evt) {
   const p = evt.payload || {};
   switch (evt.type) {
     case "plan":
-      return `Planned ${(p.sub_questions || []).length} sub-questions (${p.model || "b3iq/default"})`;
+      return `Planned ${(p.sub_questions || []).length} sub-questions (${p.model || "b3os/default"})`;
     case "source":
       return p.warning
         ? `Connector warning (${p.provider}): ${p.detail || p.code}`
@@ -1188,7 +1217,15 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Boot
-applyTheme(safeStorageGet("b3dr-color-scheme"));
-loadConfig();
-loadDossiers();
+// Boot: auto-load the latest completed dossier when SQLite already has saved runs
+async function boot() {
+  applyTheme(safeStorageGet("b3dr-color-scheme"));
+  void loadConfig();
+  const dossiers = await loadDossiers();
+  const latestCompleted = dossiers.find((d) => d.status === "completed");
+  if (latestCompleted && !state.activeId) {
+    await openDossier(latestCompleted.id, { attachStream: false });
+  }
+}
+
+void boot();

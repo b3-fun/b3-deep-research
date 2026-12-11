@@ -316,15 +316,23 @@ def create_app(
 
         try:
             if req.mode == "video":
+                fwd_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+                fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+                base_origin = f"{fwd_proto}://{fwd_host}" if fwd_host else str(request.base_url).rstrip("/")
+                source_url = f"{base_origin}/dossiers/{dossier_id}/briefing"
                 res = await client.render_video(
-                    path=f"/dossiers/{dossier_id}/briefing",
-                    port=8000,
-                    goal=f"Executive research briefing for {dossier['title'][:80]}",
+                    source_url=source_url,
+                    title=f"Executive research briefing for {dossier['title'][:80]}",
                     metadata={"dossier_id": dossier_id},
                     traceparent=traceparent,
                 )
-                artifacts = (res.get("result") or {}).get("artifacts") or []
-                primary = artifacts[0] if artifacts else {}
+                result_obj = res.get("result") if isinstance(res.get("result"), dict) else {}
+                artifacts = (
+                    result_obj.get("artifacts")
+                    if isinstance(result_obj.get("artifacts"), list)
+                    else (res.get("artifacts") if isinstance(res.get("artifacts"), list) else [])
+                )
+                primary = artifacts[0] if artifacts and isinstance(artifacts[0], dict) else {}
                 return store.add_render(
                     dossier_id,
                     render_id=str(res.get("id") or "vid_pending"),
@@ -348,18 +356,23 @@ def create_app(
                 metadata={"dossier_id": dossier_id},
                 traceparent=traceparent,
             )
-            artifacts = res.get("artifacts") or []
-            primary = artifacts[0] if artifacts else {}
+            result_obj = res.get("result") if isinstance(res.get("result"), dict) else {}
+            artifacts = (
+                res.get("artifacts")
+                if isinstance(res.get("artifacts"), list)
+                else (result_obj.get("artifacts") if isinstance(result_obj.get("artifacts"), list) else [])
+            )
+            primary = artifacts[0] if artifacts and isinstance(artifacts[0], dict) else {}
             return store.add_render(
                 dossier_id,
                 render_id=str(res.get("id") or "shot_unknown"),
                 mode="screenshot",
                 status=str(res.get("status") or "succeeded"),
-                artifact_url=primary.get("url"),
+                artifact_url=primary.get("url") or res.get("url"),
                 width=int(res.get("width") or primary.get("width") or 1200),
                 height=int(res.get("height") or primary.get("height") or 675),
                 content_type=primary.get("content_type") or "image/png",
-                metadata={"expires_at": res.get("expires_at")},
+                metadata={"expires_at": primary.get("expires_at") or res.get("expires_at")},
             )
         except B3IQError as exc:
             return JSONResponse(
