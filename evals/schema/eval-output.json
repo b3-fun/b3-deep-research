@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "dossier_id",
+    "topic",
+    "title",
+    "status",
+    "report_markdown",
+    "sources",
+    "citation_count",
+    "unique_citations"
+  ],
+  "properties": {
+    "dossier_id": { "type": "string", "minLength": 4 },
+    "topic": { "type": "string", "minLength": 3 },
+    "title": { "type": "string", "minLength": 3 },
+    "status": { "type": "string", "enum": ["completed"] },
+    "report_markdown": { "type": "string", "minLength": 120 },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["citation_index", "provider", "title", "url"],
+        "properties": {
+          "citation_index": { "type": "integer", "minimum": 1 },
+          "provider": { "type": "string" },
+          "title": { "type": "string" },
+          "url": { "type": "string" }
+        }
+      }
+    },
+    "citation_count": { "type": "integer", "minimum": 1 },
+    "unique_citations": { "type": "integer", "minimum": 1 },
+    "verified_code": { "type": "boolean" }
+  }
+}

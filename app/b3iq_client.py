@@ -1,0 +1,425 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+import httpx
+
+from .config import Settings
+
+TERMINAL_RUN_STATUSES = frozenset({"succeeded", "failed", "canceled", "cancelled"})
+
+
+class B3IQError(Exception):
+    """Structured error returned when an upstream B3IQ API call fails."""
+
+    def __init__(
+        self,
+        *,
+        status: int,
+        code: str,
+        detail: str,
+        endpoint: str,
+    ) -> None:
+        super().__init__(f"{code} ({status}) on {endpoint}: {detail}")
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.endpoint = endpoint
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "code": self.code,
+            "detail": self.detail,
+            "endpoint": self.endpoint,
+        }
+
+
+class B3IQClient:
+    """Async client for B3IQ's in-sandbox or API-key gateway."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.settings = settings
+        self.base_url = settings.b3iq_api_url
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            transport=transport,
+            timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def _headers(
+        self,
+        *,
+        for_infer: bool = False,
+        content_type: str = "application/json",
+        traceparent: str | None = None,
+    ) -> dict[str, str]:
+        headers: dict[str, str] = {"content-type": content_type}
+        key = self.settings.b3iq_api_key
+        if key and key != "in-sandbox":
+            headers["authorization"] = f"Bearer {key}"
+        elif for_infer:
+            headers["authorization"] = "Bearer in-sandbox"
+        if traceparent:
+            headers["traceparent"] = traceparent
+        return headers
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        content: bytes | str | None = None,
+        content_type: str = "application/json",
+        for_infer: bool = False,
+        timeout_s: float = 65.0,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        headers = self._headers(
+            for_infer=for_infer,
+            content_type=content_type,
+            traceparent=traceparent,
+        )
+        try:
+            if content is not None:
+                resp = await self._client.request(
+                    method,
+                    path,
+                    content=content,
+                    headers=headers,
+                    timeout=timeout_s,
+                )
+            else:
+                resp = await self._client.request(
+                    method,
+                    path,
+                    json=json_body,
+                    headers=headers,
+                    timeout=timeout_s,
+                )
+        except httpx.TimeoutException as exc:
+            raise B3IQError(
+                status=504,
+                code="upstream_timeout",
+                detail=f"Request to B3IQ timed out after {timeout_s:.0f}s",
+                endpoint=path,
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise B3IQError(
+                status=502,
+                code="upstream_unreachable",
+                detail=f"Could not reach B3IQ gateway at {self.base_url}: {exc}",
+                endpoint=path,
+            ) from exc
+
+        if resp.status_code == 204 or not resp.content:
+            if resp.is_success:
+                return {}
+            raise B3IQError(
+                status=resp.status_code,
+                code=f"http_{resp.status_code}",
+                detail=resp.reason_phrase or "Upstream error",
+                endpoint=path,
+            )
+
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {"detail": resp.text[:400]}
+
+        if not resp.is_success:
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                code = str(err.get("code") or err.get("type") or f"http_{resp.status_code}")
+                detail = str(err.get("message") or err.get("detail") or resp.reason_phrase)
+            elif isinstance(data, dict):
+                code = str(data.get("code") or f"http_{resp.status_code}")
+                detail = str(data.get("detail") or data.get("message") or resp.reason_phrase)
+            else:
+                code = f"http_{resp.status_code}"
+                detail = str(data)[:300]
+            raise B3IQError(
+                status=resp.status_code,
+                code=code,
+                detail=detail,
+                endpoint=path,
+            )
+
+        return data if isinstance(data, dict) else {"data": data}
+
+    async def chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 2400,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": model or self.settings.b3iq_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        data = await self._request(
+            "POST",
+            "/v1/infer/chat/completions",
+            json_body=payload,
+            for_infer=True,
+            timeout_s=120.0,
+            traceparent=traceparent,
+        )
+        choices = data.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message") or {}
+            content = str(msg.get("content") or "")
+        return {
+            "content": content,
+            "model": data.get("model") or payload["model"],
+            "usage": data.get("usage") or {},
+        }
+
+    async def vision_search(
+        self,
+        query: str,
+        *,
+        limit: int = 6,
+        freshness: str | None = None,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"query": query, "limit": max(1, min(20, limit))}
+        if freshness in {"day", "week", "month", "year"}:
+            payload["freshness"] = freshness
+        return await self._request(
+            "POST",
+            "/v1/vision/search",
+            json_body=payload,
+            timeout_s=45.0,
+            traceparent=traceparent,
+        )
+
+    async def vision_scrape(
+        self,
+        url: str,
+        *,
+        only_main_content: bool = True,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            "/v1/vision/scrape",
+            json_body={
+                "url": url,
+                "formats": ["markdown"],
+                "only_main_content": only_main_content,
+            },
+            timeout_s=65.0,
+            traceparent=traceparent,
+        )
+
+    async def run_routine(
+        self,
+        name: str,
+        input_data: dict[str, Any],
+        *,
+        wait_s: int = 55,
+        poll_timeout_s: float = 90.0,
+        poll_interval_s: float = 1.0,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + poll_timeout_s
+        run = await self._request(
+            "POST",
+            f"/v1/routines/{name}/runs?wait={max(1, min(60, wait_s))}",
+            json_body={"input": input_data},
+            timeout_s=float(wait_s + 15),
+            traceparent=traceparent,
+        )
+        while run.get("status") not in TERMINAL_RUN_STATUSES and time.monotonic() < deadline:
+            run_id = run.get("id")
+            if not run_id:
+                break
+            await asyncio.sleep(poll_interval_s)
+            run = await self._request(
+                "GET",
+                f"/v1/routines/runs/{run_id}",
+                timeout_s=15.0,
+                traceparent=traceparent,
+            )
+        return run
+
+    async def call_action(
+        self,
+        ref: str,
+        input_data: dict[str, Any],
+        *,
+        timeout_s: float = 45.0,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            "/v1/actions/call",
+            json_body={"ref": ref, "input": input_data},
+            timeout_s=timeout_s,
+            traceparent=traceparent,
+        )
+
+    async def create_hands_sandbox(
+        self,
+        *,
+        vcpu: int = 2,
+        memory_mib: int = 1024,
+        timeout_s: int = 180,
+        metadata: dict[str, str] | None = None,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        """Spawn an isolated code-interpreter hands sandbox: egress deny, no secrets, no grant."""
+        tags = {
+            "b3iq.item": "sandbox/hands",
+            "b3iq.app": self.settings.app_name,
+        }
+        if self.settings.b3iq_sandbox_id:
+            tags["head"] = self.settings.b3iq_sandbox_id
+        if metadata:
+            tags.update(metadata)
+        payload = {
+            "template": "code-interpreter",
+            "vcpu": vcpu,
+            "memory_mib": memory_mib,
+            "timeout_s": timeout_s,
+            "on_idle": "stop",
+            "egress": {"mode": "deny"},
+            "metadata": tags,
+        }
+        return await self._request(
+            "POST",
+            "/v1/sandboxes",
+            json_body=payload,
+            timeout_s=60.0,
+            traceparent=traceparent,
+        )
+
+    async def write_sandbox_file(
+        self,
+        sandbox_id: str,
+        path: str,
+        text: str,
+        *,
+        traceparent: str | None = None,
+    ) -> None:
+        from urllib.parse import urlencode
+
+        qs = urlencode({"path": path, "mkdir": "1"})
+        await self._request(
+            "PUT",
+            f"/v1/sandboxes/{sandbox_id}/files?{qs}",
+            content=text.encode("utf-8"),
+            content_type="application/octet-stream",
+            timeout_s=45.0,
+            traceparent=traceparent,
+        )
+
+    async def run_sandbox_code(
+        self,
+        sandbox_id: str,
+        code: str,
+        *,
+        language: str = "python",
+        timeout_ms: int = 30000,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/v1/sandboxes/{sandbox_id}/run_code",
+            json_body={
+                "code": code,
+                "language": language,
+                "timeout_ms": max(1000, min(60000, timeout_ms)),
+            },
+            timeout_s=float(timeout_ms / 1000.0 + 15.0),
+            traceparent=traceparent,
+        )
+
+    async def delete_sandbox(self, sandbox_id: str) -> None:
+        await self._request(
+            "DELETE",
+            f"/v1/sandboxes/{sandbox_id}",
+            timeout_s=15.0,
+        )
+
+    async def render_screenshot(
+        self,
+        html_doc: str,
+        *,
+        width: int = 1200,
+        height: int = 675,
+        dpr: int = 2,
+        fmt: str = "png",
+        theme: str = "dark",
+        metadata: dict[str, str] | None = None,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "html": html_doc,
+            "viewport": {"width": width, "height": height},
+            "dpr": dpr,
+            "format": fmt,
+            "theme": theme,
+        }
+        if metadata:
+            payload["metadata"] = metadata
+        return await self._request(
+            "POST",
+            "/v1/render/screenshots",
+            json_body=payload,
+            timeout_s=60.0,
+            traceparent=traceparent,
+        )
+
+    async def render_video(
+        self,
+        *,
+        path: str,
+        port: int = 8000,
+        goal: str | None = None,
+        metadata: dict[str, str] | None = None,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "source": {"sandbox": "self", "port": port, "path": path},
+            "scroll": "comfortable",
+        }
+        if goal:
+            payload["goal"] = goal
+        if metadata:
+            payload["metadata"] = metadata
+        return await self._request(
+            "POST",
+            "/v1/render/videos",
+            json_body=payload,
+            timeout_s=60.0,
+            traceparent=traceparent,
+        )
+
+    async def get_render_video(
+        self, video_id: str, *, traceparent: str | None = None
+    ) -> dict[str, Any]:
+        return await self._request(
+            "GET",
+            f"/v1/render/videos/{video_id}",
+            timeout_s=20.0,
+            traceparent=traceparent,
+        )

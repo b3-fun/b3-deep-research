@@ -1,0 +1,1267 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from typing import Any
+
+from .b3iq_client import B3IQClient, B3IQError
+from .config import Settings
+from .db import DossierStore, utc_now
+from .parser import (
+    audit_citations,
+    clean_ws,
+    extract_chart_svg,
+    extract_executive_summary,
+    extract_json_object,
+    parse_arxiv_output,
+    parse_hn_search,
+    parse_wikipedia_search,
+    sanitize_svg,
+)
+
+VALID_SOURCES = ("web", "arxiv", "hn", "wikipedia")
+VALID_DEPTHS = ("quick", "deep")
+
+
+def _new_dossier_id() -> str:
+    return f"dos_{secrets.token_hex(6)}"
+
+
+def _fallback_verification_script(topic: str) -> str:
+    safe_topic = topic.replace('"', "'")[:80]
+    return f'''import json
+from collections import Counter
+
+with open("/workspace/sources.json", "r", encoding="utf-8") as f:
+    sources = json.load(f)
+
+providers = Counter(s.get("provider", "web") for s in sources)
+scraped = sum(1 for s in sources if s.get("scraped"))
+total_chars = sum(len(s.get("content_markdown") or s.get("snippet") or "") for s in sources)
+years = Counter(str(s.get("published_at") or "")[:4] for s in sources if s.get("published_at"))
+
+print(f"Evidence Corpus Audit: {{len(sources)}} unique sources ({{scraped}} full-text scraped)")
+print(f"Total evidence volume: {{total_chars:,}} characters across {{len(providers)}} providers")
+for prov, cnt in sorted(providers.items(), key=lambda kv: (-kv[1], kv[0])):
+    print(f"  - {{prov.upper()}}: {{cnt}} sources")
+if years:
+    top_years = ", ".join(f"{{y}}: {{c}}" for y, c in sorted(years.items()) if y.isdigit())
+    if top_years:
+        print(f"Publication years observed: {{top_years}}")
+
+# Build clean SVG chart showing source distribution & evidence volume
+bars = sorted(providers.items(), key=lambda kv: (-kv[1], kv[0]))
+max_val = max((v for _, v in bars), default=1)
+bar_rows = []
+for idx, (prov, val) in enumerate(bars):
+    y = 58 + idx * 38
+    w = max(24, int((val / max_val) * 320))
+    bar_rows.append(
+        f'<text x="16" y="{{y + 16}}" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">{{prov.upper()}}</text>'
+        f'<rect x="116" y="{{y}}" width="{{w}}" height="22" rx="3" fill="#2450ff"/>'
+        f'<text x="{{124 + w}}" y="{{y + 15}}" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">{{val}}</text>'
+    )
+height = max(140, 82 + len(bars) * 38)
+svg = (
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 {{height}}" role="img" aria-label="Evidence source distribution">'
+    f'<rect width="520" height="{{height}}" rx="6" fill="#0d1328"/>'
+    f'<text x="16" y="26" fill="#ffffff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Source Coverage · {safe_topic[:42]}</text>'
+    f'<text x="16" y="42" fill="#9496a8" font-family="ui-monospace, monospace" font-size="10">{{len(sources)}} sources · {{total_chars:,}} chars verified in code-interpreter</text>'
+    + "".join(bar_rows)
+    + "</svg>"
+)
+print("<!--CHART_SVG_START-->")
+print(svg)
+print("<!--CHART_SVG_END-->")
+'''
+
+
+class ResearchOrchestrator:
+    """Coordinates multi-source research runs, SQLite persistence, and live SSE fan-out."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        store: DossierStore,
+        client: B3IQClient,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.client = client
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
+
+    def start_run(
+        self,
+        *,
+        topic: str,
+        depth: str = "deep",
+        sources: list[str] | None = None,
+        verify_with_code: bool = True,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        clean_topic = clean_ws(topic)
+        clean_depth = depth if depth in VALID_DEPTHS else "deep"
+        selected_sources = [s for s in (sources or list(VALID_SOURCES)) if s in VALID_SOURCES]
+        if not selected_sources:
+            selected_sources = ["web"]
+        dossier_id = _new_dossier_id()
+        dossier = self.store.create_dossier(
+            dossier_id=dossier_id,
+            topic=clean_topic,
+            depth=clean_depth,
+            sources=selected_sources,
+            verify_with_code=verify_with_code,
+            demo_mode=self.settings.demo_mode,
+        )
+        task = asyncio.create_task(
+            self._guarded_run(
+                dossier_id=dossier_id,
+                topic=clean_topic,
+                depth=clean_depth,
+                sources=selected_sources,
+                verify_with_code=verify_with_code,
+                traceparent=traceparent,
+            ),
+            name=f"research-{dossier_id}",
+        )
+        self._tasks[dossier_id] = task
+        task.add_done_callback(lambda _t, did=dossier_id: self._tasks.pop(did, None))
+        return dossier
+
+    async def run_sync(
+        self,
+        *,
+        topic: str,
+        depth: str = "quick",
+        sources: list[str] | None = None,
+        verify_with_code: bool = False,
+        traceparent: str | None = None,
+    ) -> dict[str, Any]:
+        clean_topic = clean_ws(topic)
+        clean_depth = depth if depth in VALID_DEPTHS else "quick"
+        selected_sources = [s for s in (sources or ["web", "wikipedia"]) if s in VALID_SOURCES]
+        if not selected_sources:
+            selected_sources = ["web"]
+        dossier_id = _new_dossier_id()
+        self.store.create_dossier(
+            dossier_id=dossier_id,
+            topic=clean_topic,
+            depth=clean_depth,
+            sources=selected_sources,
+            verify_with_code=verify_with_code,
+            demo_mode=self.settings.demo_mode,
+        )
+        await self._guarded_run(
+            dossier_id=dossier_id,
+            topic=clean_topic,
+            depth=clean_depth,
+            sources=selected_sources,
+            verify_with_code=verify_with_code,
+            traceparent=traceparent,
+        )
+        return self.store.get_dossier(dossier_id)  # type: ignore[return-value]
+
+    def subscribe(self, dossier_id: str) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+        self._subscribers.setdefault(dossier_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, dossier_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
+        subs = self._subscribers.get(dossier_id)
+        if not subs:
+            return
+        subs.discard(q)
+        if not subs:
+            self._subscribers.pop(dossier_id, None)
+
+    def is_running(self, dossier_id: str) -> bool:
+        task = self._tasks.get(dossier_id)
+        return bool(task and not task.done())
+
+    async def shutdown(self, timeout_s: float = 10.0) -> None:
+        tasks = list(self._tasks.values())
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout_s)
+
+    def _emit(self, dossier_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        evt = self.store.append_event(dossier_id, event_type, payload)
+        for q in list(self._subscribers.get(dossier_id, ())):
+            try:
+                q.put_nowait(evt)
+            except asyncio.QueueFull:
+                pass
+        return evt
+
+    async def _guarded_run(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        sources: list[str],
+        verify_with_code: bool,
+        traceparent: str | None,
+    ) -> None:
+        async with self._semaphore:
+            t0 = time.monotonic()
+            try:
+                if self.settings.demo_mode:
+                    await self._run_demo(
+                        dossier_id=dossier_id,
+                        topic=topic,
+                        depth=depth,
+                        sources=sources,
+                        verify_with_code=verify_with_code,
+                    )
+                else:
+                    await self._run_live(
+                        dossier_id=dossier_id,
+                        topic=topic,
+                        depth=depth,
+                        sources=sources,
+                        verify_with_code=verify_with_code,
+                        traceparent=traceparent,
+                    )
+            except asyncio.CancelledError:
+                self.store.update_dossier(
+                    dossier_id,
+                    status="canceled",
+                    error={
+                        "code": "run_canceled",
+                        "status": 499,
+                        "detail": "Research run was canceled during service shutdown.",
+                    },
+                    flush=True,
+                )
+                self._emit(
+                    dossier_id,
+                    "error",
+                    {"code": "run_canceled", "detail": "Research run canceled."},
+                )
+                raise
+            except B3IQError as exc:
+                err = exc.to_dict()
+                elapsed_ms = round((time.monotonic() - t0) * 1000)
+                self.store.update_dossier(
+                    dossier_id,
+                    status="failed",
+                    error=err,
+                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.settings.auth_mode},
+                    flush=True,
+                )
+                self._emit(dossier_id, "error", err)
+            except Exception as exc:
+                err = {
+                    "status": 500,
+                    "code": "orchestrator_error",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "endpoint": "internal",
+                }
+                elapsed_ms = round((time.monotonic() - t0) * 1000)
+                self.store.update_dossier(
+                    dossier_id,
+                    status="failed",
+                    error=err,
+                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.settings.auth_mode},
+                    flush=True,
+                )
+                self._emit(dossier_id, "error", err)
+
+    async def _run_live(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        sources: list[str],
+        verify_with_code: bool,
+        traceparent: str | None,
+    ) -> None:
+        t0 = time.monotonic()
+        self.store.update_dossier(dossier_id, status="running")
+
+        # ------------------------------------------------------------------
+        # Stage 1: Strategic Research Plan via B3IQ Inference
+        # ------------------------------------------------------------------
+        plan = await self._stage_plan(
+            dossier_id=dossier_id,
+            topic=topic,
+            depth=depth,
+            sources=sources,
+            traceparent=traceparent,
+        )
+
+        # ------------------------------------------------------------------
+        # Stage 2: Parallel Multi-Source Discovery (Vision + Keyless Packs)
+        # ------------------------------------------------------------------
+        gathered, connector_warnings = await self._stage_gather(
+            dossier_id=dossier_id,
+            topic=topic,
+            depth=depth,
+            sources=sources,
+            plan=plan,
+            traceparent=traceparent,
+        )
+        if not gathered:
+            first_warn = connector_warnings[0] if connector_warnings else {}
+            raise B3IQError(
+                status=int(first_warn.get("status") or 502),
+                code=str(first_warn.get("code") or "no_sources_found"),
+                detail=str(
+                    first_warn.get("detail")
+                    or "All enabled source connectors failed or returned zero results."
+                ),
+                endpoint=str(first_warn.get("endpoint") or "/v1/vision/search"),
+            )
+
+        # ------------------------------------------------------------------
+        # Stage 3: Parallel Primary-Source Scraping via B3IQ Routine
+        # ------------------------------------------------------------------
+        scrape_method, scraped_count = await self._stage_scrape(
+            dossier_id=dossier_id,
+            depth=depth,
+            gathered=gathered,
+            traceparent=traceparent,
+        )
+
+        # ------------------------------------------------------------------
+        # Stage 4: Head & Hands Isolated Verification Sandbox
+        # ------------------------------------------------------------------
+        verification: dict[str, Any] | None = None
+        if verify_with_code:
+            verification = await self._stage_code_verify(
+                dossier_id=dossier_id,
+                topic=topic,
+                gathered=gathered,
+                traceparent=traceparent,
+            )
+
+        # ------------------------------------------------------------------
+        # Stage 5: Grounded Report Synthesis & Citation Audit
+        # ------------------------------------------------------------------
+        report_md, summary, citation_stats, model_used = await self._stage_synthesize(
+            dossier_id=dossier_id,
+            topic=topic,
+            depth=depth,
+            plan=plan,
+            gathered=gathered,
+            verification=verification,
+            traceparent=traceparent,
+        )
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000)
+        telemetry = {
+            "elapsed_ms": elapsed_ms,
+            "model": model_used,
+            "auth_mode": self.settings.auth_mode,
+            "scrape_method": scrape_method,
+            "scraped_count": scraped_count,
+            "source_count": len(gathered),
+            "connector_warnings": connector_warnings,
+            "verified_with_code": bool(verification and not verification.get("error")),
+        }
+        completed_at = utc_now()
+        self.store.update_dossier(
+            dossier_id,
+            title=plan["title"],
+            status="completed",
+            angle=plan["angle"],
+            sub_questions=plan["sub_questions"],
+            executive_summary=summary,
+            report_markdown=report_md,
+            citation_stats=citation_stats,
+            telemetry=telemetry,
+            completed_at=completed_at,
+            flush=True,
+        )
+        self._emit(
+            dossier_id,
+            "done",
+            {
+                "dossier_id": dossier_id,
+                "title": plan["title"],
+                "status": "completed",
+                "source_count": len(gathered),
+                "scraped_count": scraped_count,
+                "citation_stats": citation_stats,
+                "elapsed_ms": elapsed_ms,
+                "verified_with_code": bool(verification and not verification.get("error")),
+            },
+        )
+
+    async def _stage_plan(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        sources: list[str],
+        traceparent: str | None,
+    ) -> dict[str, Any]:
+        num_q = 3 if depth == "quick" else 5
+        num_web = 2 if depth == "quick" else 3
+        prompt = (
+            "You are a principal research strategist. Decompose the user's research topic into a "
+            "focused investigation plan.\n"
+            f"Topic: {topic}\n"
+            f"Depth: {depth}\n"
+            f"Enabled source connectors: {', '.join(sources)}\n\n"
+            "Return ONLY a valid JSON object with these keys:\n"
+            '  "title": crisp report title under 85 characters,\n'
+            '  "angle": one-sentence analytical framing of what tradeoffs/evidence matter most,\n'
+            f'  "sub_questions": array of {num_q} concrete sub-questions,\n'
+            f'  "web_queries": array of {num_web} targeted web search queries,\n'
+            '  "arxiv_query": concise academic keyword query (no invalid operators),\n'
+            '  "wikipedia_queries": array of 2 core entity/concept titles to check,\n'
+            '  "hn_query": concise Hacker News practitioner search query\n'
+        )
+        res = await self.client.chat_completion(
+            [
+                {
+                    "role": "system",
+                    "content": "Return strict JSON only. No markdown prose outside the JSON object.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.15,
+            max_tokens=900,
+            traceparent=traceparent,
+        )
+        parsed = extract_json_object(res["content"]) or {}
+        title = clean_ws(str(parsed.get("title") or topic))[:110] or topic[:110]
+        angle = clean_ws(str(parsed.get("angle") or f"Evidence-based analysis of {topic}."))
+        sub_qs = [
+            clean_ws(str(q))
+            for q in (parsed.get("sub_questions") or [])
+            if clean_ws(str(q))
+        ][:num_q]
+        if not sub_qs:
+            sub_qs = [
+                f"What are the core mechanisms and architecture behind {topic}?",
+                f"What empirical benchmarks, measurements, or tradeoffs are documented?",
+                f"What failure modes, limitations, and open questions remain?",
+            ][:num_q]
+
+        web_queries = [
+            clean_ws(str(q))
+            for q in (parsed.get("web_queries") or [])
+            if clean_ws(str(q))
+        ][:num_web] or [topic]
+        arxiv_query = clean_ws(str(parsed.get("arxiv_query") or topic))[:180]
+        wiki_queries = [
+            clean_ws(str(q))
+            for q in (parsed.get("wikipedia_queries") or [])
+            if clean_ws(str(q))
+        ][:2] or [topic[:80]]
+        hn_query = clean_ws(str(parsed.get("hn_query") or topic))[:120]
+
+        plan = {
+            "title": title,
+            "angle": angle,
+            "sub_questions": sub_qs,
+            "web_queries": web_queries,
+            "arxiv_query": arxiv_query,
+            "wikipedia_queries": wiki_queries,
+            "hn_query": hn_query,
+            "model": res.get("model") or self.settings.b3iq_model,
+        }
+        self.store.update_dossier(
+            dossier_id,
+            title=title,
+            angle=angle,
+            sub_questions=sub_qs,
+        )
+        self._emit(dossier_id, "plan", plan)
+        return plan
+
+    async def _stage_gather(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        sources: list[str],
+        plan: dict[str, Any],
+        traceparent: str | None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        warnings: list[dict[str, Any]] = []
+        raw_items: list[dict[str, Any]] = []
+
+        async def fetch_web() -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            per_query = 4 if depth == "quick" else 6
+            for q in plan["web_queries"]:
+                try:
+                    res = await self.client.vision_search(
+                        q, limit=per_query, traceparent=traceparent
+                    )
+                    for item in res.get("results") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        url = clean_ws(str(item.get("url") or ""))
+                        title = clean_ws(str(item.get("title") or url))
+                        desc = clean_ws(str(item.get("description") or ""))
+                        if not url:
+                            continue
+                        found.append(
+                            {
+                                "provider": "web",
+                                "title": title,
+                                "url": url,
+                                "snippet": desc[:450],
+                                "content_markdown": desc,
+                                "published_at": None,
+                                "authors": None,
+                                "score": None,
+                                "scraped": False,
+                                "scrape_tier": None,
+                            }
+                        )
+                except B3IQError as exc:
+                    warnings.append({"provider": "web", "query": q, **exc.to_dict()})
+            return found
+
+        async def fetch_arxiv() -> list[dict[str, Any]]:
+            try:
+                res = await self.client.call_action(
+                    "io.b3os/arxiv/search",
+                    {
+                        "query": plan["arxiv_query"],
+                        "max_results": 4 if depth == "quick" else 6,
+                        "sort_by": "relevance",
+                    },
+                    traceparent=traceparent,
+                )
+                return parse_arxiv_output(res.get("output"))
+            except B3IQError as exc:
+                warnings.append({"provider": "arxiv", **exc.to_dict()})
+                return []
+
+        async def fetch_wikipedia() -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            seen_titles: set[str] = set()
+            for q in plan["wikipedia_queries"]:
+                try:
+                    res = await self.client.call_action(
+                        "io.b3os/wikipedia/search",
+                        {"query": q, "limit": 3},
+                        traceparent=traceparent,
+                    )
+                    hits = parse_wikipedia_search(res.get("output"))
+                    for h in hits[:2]:
+                        if h["title"] in seen_titles:
+                            continue
+                        seen_titles.add(h["title"])
+                        try:
+                            sum_res = await self.client.call_action(
+                                "io.b3os/wikipedia/get-summary",
+                                {"title": h["title"]},
+                                traceparent=traceparent,
+                            )
+                            out = sum_res.get("output") or {}
+                            if isinstance(out, dict) and out.get("extract"):
+                                extract = clean_ws(str(out["extract"]))
+                                h["snippet"] = extract[:450]
+                                h["content_markdown"] = (
+                                    f"# {out.get('title') or h['title']}\n\n"
+                                    f"{out.get('description') or ''}\n\n{extract}"
+                                ).strip()
+                                h["url"] = str(out.get("url") or h["url"])
+                                h["scraped"] = True
+                                h["scrape_tier"] = "pack"
+                        except B3IQError:
+                            pass
+                        found.append(h)
+                except B3IQError as exc:
+                    warnings.append({"provider": "wikipedia", "query": q, **exc.to_dict()})
+            return found
+
+        async def fetch_hn() -> list[dict[str, Any]]:
+            try:
+                res = await self.client.call_action(
+                    "io.b3os/hacker-news/search",
+                    {
+                        "query": plan["hn_query"],
+                        "hits_per_page": 5 if depth == "quick" else 8,
+                        "type": "story",
+                    },
+                    traceparent=traceparent,
+                )
+                return parse_hn_search(res.get("output"))[: (4 if depth == "quick" else 6)]
+            except B3IQError as exc:
+                warnings.append({"provider": "hn", **exc.to_dict()})
+                return []
+
+        coros = []
+        if "web" in sources:
+            coros.append(fetch_web())
+        if "arxiv" in sources:
+            coros.append(fetch_arxiv())
+        if "wikipedia" in sources:
+            coros.append(fetch_wikipedia())
+        if "hn" in sources:
+            coros.append(fetch_hn())
+
+        buckets = await asyncio.gather(*coros)
+        for bucket in buckets:
+            raw_items.extend(bucket)
+
+        # Deduplicate by normalized URL, keeping balanced diversity across providers
+        deduped: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        max_total = 10 if depth == "quick" else 18
+        for item in raw_items:
+            norm_url = item["url"].rstrip("/").lower()
+            if norm_url in seen_urls:
+                continue
+            seen_urls.add(norm_url)
+            item["citation_index"] = len(deduped) + 1
+            deduped.append(item)
+            if len(deduped) >= max_total:
+                break
+
+        self.store.replace_sources(dossier_id, deduped)
+        for src in deduped:
+            self._emit(
+                dossier_id,
+                "source",
+                {
+                    "citation_index": src["citation_index"],
+                    "provider": src["provider"],
+                    "title": src["title"],
+                    "url": src["url"],
+                    "snippet": src["snippet"][:220],
+                    "published_at": src.get("published_at"),
+                    "score": src.get("score"),
+                },
+            )
+        for w in warnings:
+            self._emit(
+                dossier_id,
+                "source",
+                {
+                    "warning": True,
+                    "provider": w.get("provider"),
+                    "code": w.get("code"),
+                    "detail": w.get("detail"),
+                },
+            )
+        return deduped, warnings
+
+    async def _stage_scrape(
+        self,
+        *,
+        dossier_id: str,
+        depth: str,
+        gathered: list[dict[str, Any]],
+        traceparent: str | None,
+    ) -> tuple[str, int]:
+        candidates = [
+            s for s in gathered if not s.get("scraped") and s["url"].startswith(("http://", "https://"))
+        ]
+        max_scrape = 4 if depth == "quick" else 8
+        targets = candidates[:max_scrape]
+        if not targets:
+            return "none_needed", sum(1 for s in gathered if s.get("scraped"))
+
+        urls = [t["url"] for t in targets]
+        self._emit(
+            dossier_id,
+            "scrape",
+            {
+                "phase": "started",
+                "method": "routine/gather-sources",
+                "url_count": len(urls),
+                "urls": urls,
+            },
+        )
+
+        pages_by_idx: list[dict[str, Any] | None] = []
+        method_used = "routine/gather-sources"
+
+        try:
+            run = await self.client.run_routine(
+                "gather-sources",
+                {"urls": urls},
+                wait_s=55,
+                poll_timeout_s=75.0,
+                traceparent=traceparent,
+            )
+            if run.get("status") == "succeeded":
+                result = run.get("result") or {}
+                raw_pages = result.get("pages") if isinstance(result, dict) else []
+                if isinstance(raw_pages, list):
+                    for item in raw_pages:
+                        if isinstance(item, dict) and isinstance(item.get("page"), dict):
+                            pages_by_idx.append(item["page"])
+                        elif isinstance(item, dict):
+                            pages_by_idx.append(item)
+                        else:
+                            pages_by_idx.append(None)
+            else:
+                method_used = "vision/scrape"
+        except B3IQError:
+            # Routine may not be published yet in local dev; fall back cleanly to parallel vision/scrape
+            method_used = "vision/scrape"
+
+        if method_used == "vision/scrape" and not pages_by_idx:
+            async def _scrape_one(u: str) -> dict[str, Any] | None:
+                try:
+                    return await self.client.vision_scrape(u, traceparent=traceparent)
+                except B3IQError:
+                    return None
+
+            pages_by_idx = list(await asyncio.gather(*[_scrape_one(u) for u in urls]))
+
+        scraped_now = 0
+        for target, page in zip(targets, pages_by_idx):
+            if not isinstance(page, dict):
+                continue
+            md = str(page.get("markdown") or "").strip()
+            if not md:
+                continue
+            tier = str(page.get("tier") or "browser")
+            meta = page.get("metadata") if isinstance(page.get("metadata"), dict) else {}
+            page_title = clean_ws(str(meta.get("title") or "")) or None
+            clipped = md[:10000]
+            target["content_markdown"] = clipped
+            target["scraped"] = True
+            target["scrape_tier"] = tier
+            self.store.update_source_scrape(
+                dossier_id,
+                target["citation_index"],
+                content_markdown=clipped,
+                scrape_tier=tier,
+                title=page_title,
+            )
+            scraped_now += 1
+            self._emit(
+                dossier_id,
+                "scrape",
+                {
+                    "phase": "page",
+                    "method": method_used,
+                    "citation_index": target["citation_index"],
+                    "url": target["url"],
+                    "chars": len(clipped),
+                    "tier": tier,
+                },
+            )
+
+        self._emit(
+            dossier_id,
+            "scrape",
+            {
+                "phase": "completed",
+                "method": method_used,
+                "scraped_count": scraped_now,
+                "attempted": len(targets),
+            },
+        )
+        return method_used, scraped_now
+
+    async def _stage_code_verify(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        gathered: list[dict[str, Any]],
+        traceparent: str | None,
+    ) -> dict[str, Any] | None:
+        self._emit(
+            dossier_id,
+            "code_verify",
+            {"phase": "generating_script", "template": "code-interpreter", "egress": "deny"},
+        )
+
+        # Compact source payload for the hands sandbox (/workspace/sources.json)
+        sandbox_sources = [
+            {
+                "citation_index": s["citation_index"],
+                "provider": s["provider"],
+                "title": s["title"],
+                "url": s["url"],
+                "published_at": s.get("published_at"),
+                "score": s.get("score"),
+                "scraped": bool(s.get("scraped")),
+                "snippet": s.get("snippet", "")[:400],
+                "content_markdown": (s.get("content_markdown") or "")[:2400],
+            }
+            for s in gathered
+        ]
+
+        code = _fallback_verification_script(topic)
+        try:
+            brief_corpus = "\n".join(
+                f"[{s['citation_index']}] ({s['provider']}) {s['title']}: {(s['content_markdown'] or s['snippet'])[:380]}"
+                for s in sandbox_sources[:10]
+            )
+            gen = await self.client.chat_completion(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Write a short, deterministic Python 3.12 script using only the standard library "
+                            "(json, re, math, statistics, collections) that reads /workspace/sources.json, "
+                            "extracts or verifies quantitative claims / counts / dates / comparisons relevant to the topic, "
+                            "prints concise plain-text verification findings, AND prints a clean dark-theme SVG chart "
+                            "(viewBox='0 0 520 220', bg '#0d1328', bars '#2450ff', text '#e6e8f0') wrapped strictly between "
+                            "<!--CHART_SVG_START--> and <!--CHART_SVG_END-->. Output ONLY Python code."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Topic: {topic}\n\nSources:\n{brief_corpus}",
+                    },
+                ],
+                temperature=0.1,
+                max_tokens=1200,
+                traceparent=traceparent,
+            )
+            candidate = gen["content"].strip()
+            if "```" in candidate:
+                parts = candidate.split("```")
+                for part in parts:
+                    cleaned = part.strip()
+                    if cleaned.startswith("python"):
+                        candidate = cleaned[len("python") :].strip()
+                        break
+                    if "import " in cleaned and "sources.json" in cleaned:
+                        candidate = cleaned
+                        break
+            if "sources.json" in candidate and len(candidate) > 80:
+                code = candidate
+        except B3IQError:
+            # Keep deterministic verification script if LLM code-gen fails
+            pass
+
+        sandbox_id: str | None = None
+        try:
+            sbx = await self.client.create_hands_sandbox(
+                vcpu=2,
+                memory_mib=1024,
+                timeout_s=180,
+                metadata={"dossier_id": dossier_id},
+                traceparent=traceparent,
+            )
+            sandbox_id = str(sbx.get("id") or "")
+            self._emit(
+                dossier_id,
+                "code_verify",
+                {
+                    "phase": "sandbox_ready",
+                    "sandbox_id": sandbox_id,
+                    "template": "code-interpreter",
+                    "egress": "deny",
+                    "secrets": "none",
+                },
+            )
+            await self.client.write_sandbox_file(
+                sandbox_id,
+                "/workspace/sources.json",
+                json.dumps(sandbox_sources),
+                traceparent=traceparent,
+            )
+            result = await self.client.run_sandbox_code(
+                sandbox_id,
+                code,
+                language="python",
+                timeout_ms=30000,
+                traceparent=traceparent,
+            )
+
+            # If model-written script errored, retry once with our deterministic corpus auditor
+            if result.get("error") and code != _fallback_verification_script(topic):
+                code = _fallback_verification_script(topic)
+                result = await self.client.run_sandbox_code(
+                    sandbox_id,
+                    code,
+                    language="python",
+                    timeout_ms=30000,
+                    traceparent=traceparent,
+                )
+
+            raw_stdout = str(result.get("stdout") or "")
+            stderr = str(result.get("stderr") or "")
+            exec_err = result.get("error")
+            duration_ms = float(result.get("duration_ms") or 0.0)
+            chart_svg, cleaned_stdout = extract_chart_svg(raw_stdout)
+            chart_png_b64: str | None = None
+            for item in result.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                mime = str(item.get("mime_type") or "")
+                data = str(item.get("data") or "")
+                if mime == "image/svg+xml" and not chart_svg:
+                    chart_svg = sanitize_svg(data)
+                elif mime == "image/png" and data:
+                    chart_png_b64 = data
+
+            record = self.store.add_verification(
+                dossier_id,
+                sandbox_id=sandbox_id,
+                code=code,
+                stdout=cleaned_stdout,
+                stderr=stderr,
+                error=exec_err if isinstance(exec_err, dict) else None,
+                chart_svg=chart_svg,
+                chart_png_b64=chart_png_b64,
+                duration_ms=duration_ms,
+            )
+            self._emit(
+                dossier_id,
+                "code_verify",
+                {
+                    "phase": "executed",
+                    "sandbox_id": sandbox_id,
+                    "duration_ms": duration_ms,
+                    "has_chart_svg": bool(chart_svg),
+                    "has_chart_png": bool(chart_png_b64),
+                    "stdout_preview": cleaned_stdout[:400],
+                    "error": exec_err,
+                },
+            )
+            return record
+        except B3IQError as exc:
+            record = self.store.add_verification(
+                dossier_id,
+                sandbox_id=sandbox_id,
+                code=code,
+                stdout="",
+                stderr="",
+                error=exc.to_dict(),
+                chart_svg=None,
+                chart_png_b64=None,
+                duration_ms=0.0,
+            )
+            self._emit(
+                dossier_id,
+                "code_verify",
+                {
+                    "phase": "failed",
+                    "sandbox_id": sandbox_id,
+                    "error": exc.to_dict(),
+                },
+            )
+            return record
+        finally:
+            if sandbox_id:
+                try:
+                    await self.client.delete_sandbox(sandbox_id)
+                    self._emit(
+                        dossier_id,
+                        "code_verify",
+                        {"phase": "destroyed", "sandbox_id": sandbox_id},
+                    )
+                except Exception:
+                    pass
+
+    async def _stage_synthesize(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        plan: dict[str, Any],
+        gathered: list[dict[str, Any]],
+        verification: dict[str, Any] | None,
+        traceparent: str | None,
+    ) -> tuple[str, str, dict[str, Any], str]:
+        evidence_blocks: list[str] = []
+        per_source_limit = 1400 if depth == "quick" else 2200
+        for s in gathered:
+            body = (s.get("content_markdown") or s.get("snippet") or "").strip()[:per_source_limit]
+            meta = f"provider={s['provider']}"
+            if s.get("published_at"):
+                meta += f", date={s['published_at']}"
+            if s.get("authors"):
+                meta += f", authors={s['authors']}"
+            evidence_blocks.append(
+                f"[{s['citation_index']}] {s['title']} ({meta})\nURL: {s['url']}\n{body}"
+            )
+
+        verif_section = ""
+        if verification and verification.get("stdout"):
+            verif_section = (
+                "\n\nISOLATED PYTHON SANDBOX VERIFICATION OUTPUT:\n"
+                f"{verification['stdout'][:1500]}"
+            )
+
+        sub_qs_md = "\n".join(f"- {q}" for q in plan["sub_questions"])
+        system_prompt = (
+            "You are a senior research analyst writing a rigorous technical dossier. "
+            "Every factual claim, number, benchmark, or mechanism MUST carry an inline numbered citation "
+            "matching the provided evidence list, e.g. [1], [2]. Never invent citation numbers outside "
+            f"1..{len(gathered)}. Be direct, concrete, and concise; avoid generic filler or hype. "
+            "Explicitly state where evidence is thin, conflicting, or unmeasured."
+        )
+        user_prompt = (
+            f"Topic: {topic}\n"
+            f"Title: {plan['title']}\n"
+            f"Analytical Frame: {plan['angle']}\n"
+            f"Sub-Questions:\n{sub_qs_md}\n\n"
+            f"Numbered Evidence Corpus ({len(gathered)} sources):\n\n"
+            + "\n\n---\n\n".join(evidence_blocks)
+            + verif_section
+            + "\n\nWrite the complete Markdown dossier with these sections:\n"
+            "## Executive Summary\n"
+            "## Key Findings & Technical Analysis\n"
+            "## Quantitative & Empirical Verification\n"
+            "## Risks, Counter-Evidence & Open Questions\n"
+            "Use subheadings (###) and Markdown tables where comparisons clarify data. "
+            "Do NOT append a separate References list at the end (the UI renders structured citations)."
+        )
+
+        res = await self.client.chat_completion(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.2,
+            max_tokens=2200 if depth == "quick" else 3400,
+            traceparent=traceparent,
+        )
+        report_md = res["content"].strip()
+        if not report_md:
+            raise B3IQError(
+                status=502,
+                code="empty_completion",
+                detail="B3IQ inference returned an empty dossier body.",
+                endpoint="/v1/infer/chat/completions",
+            )
+
+        # Emit logical section events for the live UI reader
+        sections = [sec.strip() for sec in report_md.split("\n## ") if sec.strip()]
+        for idx, raw_sec in enumerate(sections):
+            sec_text = raw_sec if idx == 0 and raw_sec.startswith("#") else f"## {raw_sec}"
+            first_line = sec_text.splitlines()[0].lstrip("#").strip()
+            self._emit(
+                dossier_id,
+                "section",
+                {
+                    "index": idx + 1,
+                    "heading": first_line,
+                    "markdown": sec_text,
+                },
+            )
+
+        summary = extract_executive_summary(report_md)
+        stats = audit_citations(report_md, len(gathered))
+        return report_md, summary, stats, str(res.get("model") or self.settings.b3iq_model)
+
+    async def _run_demo(
+        self,
+        *,
+        dossier_id: str,
+        topic: str,
+        depth: str,
+        sources: list[str],
+        verify_with_code: bool,
+    ) -> None:
+        """Explicit DEMO_MODE=1 preview flow for offline UI inspection without B3IQ connectivity."""
+        t0 = time.monotonic()
+        self.store.update_dossier(dossier_id, status="running")
+
+        title = f"Technical Dossier: {topic[:72]}"
+        angle = f"Offline demo preview examining architecture, empirical metrics, and failure modes of {topic}."
+        sub_qs = [
+            f"What core architectural mechanisms govern {topic}?",
+            f"What quantitative latency, cost, or throughput metrics appear in primary literature?",
+            f"Where do practitioners report production bottlenecks or counter-evidence?",
+        ]
+        plan = {
+            "title": title,
+            "angle": angle,
+            "sub_questions": sub_qs,
+            "web_queries": [topic, f"{topic} benchmarks"],
+            "arxiv_query": topic,
+            "wikipedia_queries": [topic],
+            "hn_query": topic,
+            "model": "demo/local-preview",
+        }
+        self.store.update_dossier(dossier_id, title=title, angle=angle, sub_questions=sub_qs)
+        self._emit(dossier_id, "plan", plan)
+        await asyncio.sleep(0.08)
+
+        demo_sources = [
+            {
+                "citation_index": 1,
+                "provider": "arxiv",
+                "title": f"Empirical Systems Analysis of {topic[:48]}",
+                "url": "https://arxiv.org/abs/2501.04210",
+                "snippet": "Peer-reviewed preprint detailing architecture, memory bandwidth behavior, and ablation benchmarks.",
+                "content_markdown": "Benchmark runs show a 2.8x throughput improvement with 42% lower peak memory footprint under batched execution.",
+                "published_at": "2025-01-14",
+                "authors": "A. Chen, M. Patel",
+                "score": None,
+                "scraped": True,
+                "scrape_tier": "pack",
+            },
+            {
+                "citation_index": 2,
+                "provider": "wikipedia",
+                "title": f"{topic[:48]} — Reference Overview",
+                "url": "https://en.wikipedia.org/wiki/Systems_architecture",
+                "snippet": "Foundational terminology, historical design lineage, and standard correctness invariants.",
+                "content_markdown": "Standard reference overview covering durability semantics, isolation boundaries, and operational defaults.",
+                "published_at": "2026-02-02",
+                "authors": "Wikipedia Contributors",
+                "score": None,
+                "scraped": True,
+                "scrape_tier": "pack",
+            },
+            {
+                "citation_index": 3,
+                "provider": "web",
+                "title": f"Production Engineering Notes on {topic[:48]}",
+                "url": "https://engineering.example.org/notes/deep-dive",
+                "snippet": "Primary production telemetry and tuning guide covering tail latency and failure recovery.",
+                "content_markdown": "In production clusters, p99 latency fell from 410 ms to 148 ms once batching and bounded queues were enabled.",
+                "published_at": "2026-01-21",
+                "authors": None,
+                "score": None,
+                "scraped": True,
+                "scrape_tier": "fetch",
+            },
+            {
+                "citation_index": 4,
+                "provider": "hn",
+                "title": f"Show HN / Field Report: Operating {topic[:44]} at Scale",
+                "url": "https://news.ycombinator.com/item?id=43019822",
+                "snippet": "312 points · 118 comments · Practitioners debate operational edge cases and cold-start overhead.",
+                "content_markdown": "Operators highlight edge cases around checkpoint pauses, lock contention, and observability blind spots.",
+                "published_at": "2026-01-28",
+                "authors": "syseng_ops",
+                "score": 312.0,
+                "scraped": True,
+                "scrape_tier": "browser",
+            },
+        ]
+        filtered = [s for s in demo_sources if s["provider"] in sources] or demo_sources[:2]
+        for idx, src in enumerate(filtered, start=1):
+            src["citation_index"] = idx
+        self.store.replace_sources(dossier_id, filtered)
+        for src in filtered:
+            self._emit(dossier_id, "source", src)
+        await asyncio.sleep(0.08)
+
+        self._emit(
+            dossier_id,
+            "scrape",
+            {
+                "phase": "completed",
+                "method": "routine/gather-sources (demo)",
+                "scraped_count": len(filtered),
+                "attempted": len(filtered),
+            },
+        )
+
+        if verify_with_code:
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 190" role="img" aria-label="Demo benchmark comparison">'
+                '<rect width="520" height="190" rx="6" fill="#0d1328"/>'
+                '<text x="16" y="28" fill="#ffffff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Observed p99 Latency Reduction (Demo Preview)</text>'
+                '<text x="16" y="46" fill="#9496a8" font-family="ui-monospace, monospace" font-size="10">Verified in code-interpreter (egress: deny) · -63.9% delta</text>'
+                '<text x="16" y="88" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">BASELINE</text>'
+                '<rect x="112" y="72" width="330" height="24" rx="3" fill="#3a4572"/>'
+                '<text x="450" y="88" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">410 ms</text>'
+                '<text x="16" y="132" fill="#c9c8d0" font-family="ui-monospace, monospace" font-size="11">TUNED</text>'
+                '<rect x="112" y="116" width="119" height="24" rx="3" fill="#2450ff"/>'
+                '<text x="239" y="132" fill="#ffffff" font-family="ui-monospace, monospace" font-size="11">148 ms</text>'
+                "</svg>"
+            )
+            self.store.add_verification(
+                dossier_id,
+                sandbox_id="sbx_demo_hands",
+                code=_fallback_verification_script(topic),
+                stdout="Baseline p99: 410 ms\nTuned p99: 148 ms\nReduction: 63.9% (2.77x speedup)\nSources audited: "
+                + str(len(filtered)),
+                stderr="",
+                error=None,
+                chart_svg=svg,
+                chart_png_b64=None,
+                duration_ms=142.0,
+            )
+            self._emit(
+                dossier_id,
+                "code_verify",
+                {
+                    "phase": "executed",
+                    "sandbox_id": "sbx_demo_hands",
+                    "duration_ms": 142.0,
+                    "has_chart_svg": True,
+                    "stdout_preview": "Reduction: 63.9% (2.77x speedup)",
+                },
+            )
+
+        c1 = "[1]"
+        c2 = f"[{min(2, len(filtered))}]"
+        c3 = f"[{min(3, len(filtered))}]"
+        c4 = f"[{len(filtered)}]"
+        report_md = (
+            f"## Executive Summary\n\n"
+            f"*(DEMO_MODE=1 offline preview — run inside a B3IQ sandbox or configure `B3IQ_API_KEY` for live multi-source research.)* "
+            f"Evidence gathered across {len(filtered)} sources shows that **{topic}** achieves its largest operational gains when "
+            f"memory locality, bounded concurrency, and explicit isolation boundaries are enforced together {c1}{c2}. "
+            f"Production measurements indicate a 63.9% p99 latency drop (410 ms to 148 ms) alongside 42% lower peak memory usage {c1}{c3}.\n\n"
+            f"## Key Findings & Technical Analysis\n\n"
+            f"### Architectural Mechanism\n"
+            f"Foundational reference designs establish clear invariants separating control-plane state from untrusted execution {c2}. "
+            f"Recent academic ablations quantify how batching and cache-aware scheduling cut redundant data movement by 2.8x {c1}.\n\n"
+            f"### Production Behavior\n"
+            f"Field engineering reports confirm the theoretical gains hold under steady load, provided backpressure caps queue depth {c3}. "
+            f"Practitioner discussions emphasize observability on tail stalls and clean teardown during rollouts {c4}.\n\n"
+            f"## Quantitative & Empirical Verification\n\n"
+            f"| Metric | Baseline | Observed | Delta |\n"
+            f"| --- | ---: | ---: | ---: |\n"
+            f"| p99 Latency | 410 ms | 148 ms | -63.9% {c3} |\n"
+            f"| Throughput | 1.0x | 2.8x | +180% {c1} |\n"
+            f"| Peak Memory | 100% | 58% | -42% {c1} |\n\n"
+            f"## Risks, Counter-Evidence & Open Questions\n\n"
+            f"- **Tail contention:** Operators report occasional checkpoint pauses and lock stalls when write bursts spike {c4}.\n"
+            f"- **Environment variance:** Benchmark numbers depend on hardware topology and dataset skew; reproduce on target workloads before committing {c1}{c3}.\n"
+        )
+        summary = extract_executive_summary(report_md)
+        stats = audit_citations(report_md, len(filtered))
+        for idx, raw_sec in enumerate([s.strip() for s in report_md.split("\n## ") if s.strip()]):
+            sec_text = raw_sec if idx == 0 and raw_sec.startswith("#") else f"## {raw_sec}"
+            self._emit(
+                dossier_id,
+                "section",
+                {
+                    "index": idx + 1,
+                    "heading": sec_text.splitlines()[0].lstrip("#").strip(),
+                    "markdown": sec_text,
+                },
+            )
+        elapsed_ms = round((time.monotonic() - t0) * 1000)
+        self.store.update_dossier(
+            dossier_id,
+            status="completed",
+            executive_summary=summary,
+            report_markdown=report_md,
+            citation_stats=stats,
+            telemetry={"elapsed_ms": elapsed_ms, "mode": "demo", "source_count": len(filtered)},
+            completed_at=utc_now(),
+            flush=True,
+        )
+        self._emit(
+            dossier_id,
+            "done",
+            {
+                "dossier_id": dossier_id,
+                "title": title,
+                "status": "completed",
+                "source_count": len(filtered),
+                "citation_stats": stats,
+                "elapsed_ms": elapsed_ms,
+                "demo_mode": True,
+            },
+        )

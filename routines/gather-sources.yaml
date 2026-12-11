@@ -1,0 +1,32 @@
+name: gather-sources
+description: Scrape up to eight candidate research URLs in parallel and return cleaned primary-source Markdown.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [urls]
+  properties:
+    urls:
+      type: array
+      minItems: 1
+      maxItems: 8
+      items:
+        type: string
+defaults:
+  durability: ephemeral
+  timeout_ms: 30000
+steps:
+  - id: pages
+    name: Scrape primary sources in parallel
+    map:
+      over: ${{ inputs.urls }}
+      concurrency: 4
+      steps:
+        - id: page
+          uses: vision/scrape@1
+          continue_on_error: true
+          with:
+            url: ${{ item }}
+            formats: [markdown]
+            only_main_content: true
+output:
+  pages: ${{ steps.pages.outputs.items }}
