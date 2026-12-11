@@ -264,6 +264,18 @@ async function loadDossiers(q = state.searchQuery) {
   }
 }
 
+function syncPrimaryCta(isDossierView) {
+  if (!els.btnNew) return;
+  // Keep strictly ONE Brand Cobalt (#0c3eff) primary CTA visible per view.
+  if (isDossierView) {
+    els.btnNew.classList.add("b3-btn-brand");
+    els.btnNew.classList.remove("b3-btn-raised");
+  } else {
+    els.btnNew.classList.remove("b3-btn-brand");
+    els.btnNew.classList.add("b3-btn-raised");
+  }
+}
+
 async function openDossier(id, { attachStream = true } = {}) {
   closeStream();
   state.activeId = id;
@@ -274,6 +286,7 @@ async function openDossier(id, { attachStream = true } = {}) {
     state.activeDossier = dossier;
     els.composerView.hidden = true;
     els.dossierView.hidden = false;
+    syncPrimaryCta(true);
     renderSidebarList();
     renderDossier();
 
@@ -292,6 +305,7 @@ function showComposer() {
   state.activeDossier = null;
   els.dossierView.hidden = true;
   els.composerView.hidden = false;
+  syncPrimaryCta(false);
   els.topbarTitle.textContent = "New brief";
   renderSidebarList();
   closeMobileSidebar();
@@ -821,9 +835,12 @@ function buildClientEvidenceChart(dossier) {
   const subText = `${sources.length} primary sources · ${domainCounts.size || 1} ${domainCounts.size === 1 ? "domain" : "domains"} · ${totalChars.toLocaleString()} chars`;
   svg.appendChild(mkText(0, 29, subText, { size: 11.5, weight: 400, fill: "var(--app-stext)" }));
 
+  const hasUniqueLeader = bars.length >= 2 && bars[0].value > bars[1].value;
+
   bars.forEach((b, idx) => {
     const y = topY + idx * rowH;
     const barW = Math.max(10, Math.round((b.value / maxVal) * barMaxW));
+    const isLeader = idx === 0 && hasUniqueLeader;
 
     svg.appendChild(mkText(0, y + 12, b.label, { size: 12, weight: 500, fill: "var(--app-ptext)" }));
 
@@ -842,14 +859,14 @@ function buildClientEvidenceChart(dossier) {
     bar.setAttribute("width", String(barW));
     bar.setAttribute("height", "15");
     bar.setAttribute("rx", "4");
-    bar.setAttribute("fill", idx === 0 ? "var(--hp4-accent)" : "var(--hp4-data-mass)");
+    bar.setAttribute("fill", isLeader ? "var(--hp4-accent)" : "var(--hp4-data-mass)");
     svg.appendChild(bar);
 
     svg.appendChild(
       mkText(valX, y + 12, b.valueText, {
         size: 11.5,
-        weight: idx === 0 ? 600 : 500,
-        fill: idx === 0 ? "var(--app-ptext)" : "var(--app-stext)",
+        weight: isLeader ? 600 : 500,
+        fill: isLeader ? "var(--app-ptext)" : "var(--app-stext)",
         anchor: "end",
       })
     );
@@ -878,44 +895,146 @@ function buildChartElement(v, dossier) {
 }
 
 function renderInlineChart(d) {
+  const sources = d.sources || [];
   const v = (d.verifications || [])[0];
-  const hasSources = (d.sources || []).length >= 2;
-  if (!v && !hasSources) {
+  if (!sources.length) {
     els.inlineChartBox.hidden = true;
     return;
   }
-  if (!v && d.status !== "completed") {
+  if (!v && d.status !== "completed" && sources.length < 2) {
     els.inlineChartBox.hidden = true;
     return;
   }
 
-  const built = buildChartElement(v, d);
-  if (!built) {
-    els.inlineChartBox.hidden = true;
-    return;
+  const domainCounts = new Map();
+  const domainChars = new Map();
+  let totalChars = 0;
+  for (const s of sources) {
+    const chars = (s.content_markdown || s.snippet || "").length;
+    totalChars += chars;
+    const dom = extractDomain(s.url) || providerLabel(s.provider);
+    domainCounts.set(dom, (domainCounts.get(dom) || 0) + 1);
+    domainChars.set(dom, (domainChars.get(dom) || 0) + chars);
   }
+
+  const ranked = [...domainCounts.entries()].sort(
+    (a, b) => b[1] - a[1] || (domainChars.get(b[0]) || 0) - (domainChars.get(a[0]) || 0) || a[0].localeCompare(b[0])
+  );
+  const topDomains = ranked.slice(0, 5);
+  const overflowDomains = ranked.slice(5);
+  const overflowCount = overflowDomains.reduce((sum, [, cnt]) => sum + cnt, 0);
 
   els.inlineChartBox.hidden = false;
   els.inlineChartBox.replaceChildren();
 
+  // Row 1: compact header + verified badge
   const head = document.createElement("div");
-  head.className = "b3-panel-head";
+  head.className = "coverage-head";
+
+  const headLeft = document.createElement("div");
+  headLeft.className = "coverage-head-left";
 
   const title = document.createElement("span");
-  title.className = "panel-title";
-  title.textContent = "Evidence distribution";
+  title.className = "coverage-title";
+  title.textContent = "Source coverage";
 
-  head.appendChild(title);
+  const charsText = totalChars >= 1000 ? `${(totalChars / 1000).toFixed(1)}k chars` : `${totalChars} chars`;
+  const meta = document.createElement("span");
+  meta.className = "coverage-meta tabular-nums";
+  meta.textContent = `${sources.length} ${sources.length === 1 ? "source" : "sources"} · ${ranked.length} ${ranked.length === 1 ? "domain" : "domains"} · ${charsText}`;
+
+  headLeft.append(title, meta);
+  head.appendChild(headLeft);
+
   if (v && !v.error) {
-    const durText = v.duration_ms ? ` · ${Math.round(v.duration_ms)} ms` : "";
+    const durText = v.duration_ms ? ` · ${Math.round(v.duration_ms).toLocaleString("en-US")} ms` : "";
     head.appendChild(makePill(`Sandbox verified${durText}`, { tone: "success", icon: "check" }));
   }
 
-  const body = document.createElement("div");
-  body.className = "chart-body";
-  body.appendChild(built.node);
+  // Row 2: sleek 6px proportional neutral zinc horizontal breakdown bar
+  const bar = document.createElement("div");
+  bar.className = "coverage-bar";
+  bar.setAttribute("role", "img");
+  bar.setAttribute(
+    "aria-label",
+    `Source coverage across ${ranked.length} domains: ${topDomains.map(([dom, cnt]) => `${dom} ${cnt}`).join(", ")}`
+  );
 
-  els.inlineChartBox.append(head, body);
+  topDomains.forEach(([dom, cnt], idx) => {
+    const seg = document.createElement("span");
+    seg.className = "coverage-seg";
+    seg.style.flexGrow = String(cnt);
+    seg.style.background = `var(--cov-seg-${Math.min(idx, 4)})`;
+    const pct = Math.round((cnt / sources.length) * 100);
+    seg.title = `${dom} · ${cnt} ${cnt === 1 ? "source" : "sources"} (${pct}%)`;
+    bar.appendChild(seg);
+  });
+
+  if (overflowCount > 0) {
+    const otherSeg = document.createElement("span");
+    otherSeg.className = "coverage-seg";
+    otherSeg.style.flexGrow = String(overflowCount);
+    otherSeg.style.background = "var(--cov-seg-other)";
+    otherSeg.title = `${overflowDomains.length} other ${overflowDomains.length === 1 ? "domain" : "domains"} · ${overflowCount} sources`;
+    bar.appendChild(otherSeg);
+  }
+
+  // Row 3: inline neutral zinc domain chips (zero arbitrary tie Cobalt highlight)
+  const chips = document.createElement("div");
+  chips.className = "coverage-chips";
+
+  topDomains.forEach(([dom, cnt], idx) => {
+    const chip = document.createElement("span");
+    chip.className = "coverage-chip";
+    chip.title = `${dom} (${cnt} ${cnt === 1 ? "source" : "sources"})`;
+
+    const swatch = document.createElement("span");
+    swatch.className = "coverage-swatch";
+    swatch.style.background = `var(--cov-seg-${Math.min(idx, 4)})`;
+    swatch.setAttribute("aria-hidden", "true");
+
+    const domEl = document.createElement("span");
+    domEl.className = "coverage-domain";
+    domEl.textContent = trimLabel(dom, 26);
+
+    const sep = document.createElement("span");
+    sep.className = "coverage-sep";
+    sep.textContent = "·";
+
+    const valEl = document.createElement("span");
+    valEl.className = "coverage-val tabular-nums";
+    valEl.textContent = String(cnt);
+
+    chip.append(swatch, domEl, sep, valEl);
+    chips.appendChild(chip);
+  });
+
+  if (overflowDomains.length > 0) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "coverage-more tabular-nums";
+    moreBtn.textContent = `+${overflowDomains.length} more`;
+    moreBtn.title = "View all captured sources";
+    moreBtn.addEventListener("click", () => setActiveTab("sources"));
+    chips.appendChild(moreBtn);
+  }
+
+  els.inlineChartBox.append(head, bar, chips);
+}
+
+function normalizeCitationSpacing(text) {
+  if (!text) return "";
+  const parts = String(text).split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  for (let i = 0; i < parts.length; i += 2) {
+    let seg = parts[i];
+    if (!seg) continue;
+    seg = seg.replace(/(\[\d+\])[ \t]+(?=\[\d+\])/g, "$1");
+    seg = seg.replace(/[ \t]{2,}(\[\d+\])/g, " $1");
+    seg = seg.replace(/(\[\d+\])[ \t]+([.,;:!?)])(?!\.)/g, "$1$2");
+    seg = seg.replace(/([A-Za-z0-9)\]*`])[ \t]+([.,;:!?])(?=\s|$|[)\]"'])/g, "$1$2");
+    parts[i] = seg;
+  }
+  return parts.join("");
 }
 
 // Strip redundant leading H1 from markdown so the report starts cleanly at Executive Summary
@@ -942,7 +1061,7 @@ function renderReportProse(d) {
     els.reportProse.appendChild(p);
     return;
   }
-  const cleanedMd = stripLeadingH1(d.report_markdown);
+  const cleanedMd = normalizeCitationSpacing(stripLeadingH1(d.report_markdown));
   const frag = renderMarkdownToDom(cleanedMd, (idx) => jumpToCitation(idx));
   els.reportProse.appendChild(frag);
 }
@@ -1412,12 +1531,13 @@ function splitTableRow(row) {
 }
 
 function appendInline(parent, text, onCitationClick) {
+  const normalized = normalizeCitationSpacing(text);
   const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\[(\d+)\])/g;
   let last = 0;
   let m;
-  while ((m = tokenRe.exec(text)) !== null) {
+  while ((m = tokenRe.exec(normalized)) !== null) {
     if (m.index > last) {
-      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      parent.appendChild(document.createTextNode(normalized.slice(last, m.index)));
     }
     const tok = m[0];
     if (tok.startsWith("**")) {
@@ -1451,8 +1571,8 @@ function appendInline(parent, text, onCitationClick) {
     }
     last = m.index + tok.length;
   }
-  if (last < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(last)));
+  if (last < normalized.length) {
+    parent.appendChild(document.createTextNode(normalized.slice(last)));
   }
 }
 
@@ -1664,6 +1784,7 @@ document.addEventListener("keydown", (e) => {
 // Boot: auto-load the latest completed dossier when SQLite already has saved runs
 async function boot() {
   applyTheme(safeStorageGet("b3dr-color-scheme"));
+  syncPrimaryCta(false);
   void loadConfig();
   const dossiers = await loadDossiers();
   const latestCompleted = dossiers.find((d) => d.status === "completed");

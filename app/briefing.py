@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from .parser import sanitize_svg
+from .parser import normalize_citation_spacing, sanitize_svg
 from .researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
 
 
@@ -28,7 +28,7 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
         lines.append("")
 
     if dossier.get("report_markdown"):
-        lines.append(dossier["report_markdown"].strip())
+        lines.append(normalize_citation_spacing(dossier["report_markdown"]).strip())
         lines.append("")
 
     verifications = dossier.get("verifications") or []
@@ -67,7 +67,7 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     """Render a self-contained 1200x675 industrial briefing card HTML document for B3IQ Render."""
     title = html.escape(str(dossier.get("title") or dossier.get("topic") or "Research Dossier"))
     topic = html.escape(str(dossier.get("topic") or ""))
-    summary = html.escape(str(dossier.get("executive_summary") or ""))[:420]
+    summary = html.escape(normalize_citation_spacing(str(dossier.get("executive_summary") or "")))[:420]
     dossier_id = html.escape(str(dossier.get("id") or ""))
     depth = html.escape(str(dossier.get("depth") or "deep").upper())
     completed = html.escape(str(dossier.get("completed_at") or dossier.get("created_at") or "")[:19].replace("T", " "))

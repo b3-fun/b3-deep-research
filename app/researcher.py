@@ -19,6 +19,7 @@ from .parser import (
     extract_chart_svg,
     extract_executive_summary,
     extract_json_object,
+    normalize_citation_spacing,
     parse_arxiv_output,
     parse_hn_search,
     parse_wikipedia_search,
@@ -139,10 +140,11 @@ def build_evidence_distribution_svg(sources: list[dict[str, Any]]) -> str:
     height = max(124, top_y + len(bars) * row_h + 8)
 
     rows_svg: list[str] = []
+    has_unique_leader = len(bars) >= 2 and bars[0][1] > bars[1][1]
     for idx, (label, val, val_text) in enumerate(bars):
         y = top_y + idx * row_h
         bar_w = max(10, int(round((val / max_val) * bar_max_w)))
-        fill = "#306aff" if idx == 0 else "rgba(63,63,70,0.78)"
+        fill = "#306aff" if (idx == 0 and has_unique_leader) else "rgba(63,63,70,0.78)"
         rows_svg.append(
             f'<text x="{label_x}" y="{y + 15}" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">{html.escape(label)}</text>'
             f'<rect x="{bar_x}" y="{y + 1}" width="{bar_max_w}" height="20" rx="5" fill="rgba(9,9,11,0.05)"/>'
@@ -228,10 +230,11 @@ row_h = 34
 top_y = 50
 height = max(124, top_y + len(bars) * row_h + 8)
 bar_rows = []
+has_unique_leader = len(bars) >= 2 and bars[0][1] > bars[1][1]
 for idx, (label, val, val_text) in enumerate(bars):
     y = top_y + idx * row_h
     w = max(10, int(round((val / max_val) * bar_max_w)))
-    fill = "#306aff" if idx == 0 else "rgba(63,63,70,0.78)"
+    fill = "#306aff" if (idx == 0 and has_unique_leader) else "rgba(63,63,70,0.78)"
     bar_rows.append(
         f'<text x="0" y="{y + 15}" fill="#3f3f46" font-family="Manrope App, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500">{html.escape(label)}</text>'
         f'<rect x="{bar_x}" y="{y + 1}" width="{bar_max_w}" height="20" rx="5" fill="rgba(9,9,11,0.05)"/>'
@@ -1208,7 +1211,7 @@ class ResearchOrchestrator:
             max_tokens=2200 if depth == "quick" else 3400,
             traceparent=traceparent,
         )
-        report_md = res["content"].strip()
+        report_md = normalize_citation_spacing(res["content"].strip())
         if not report_md:
             raise B3IQError(
                 status=502,
@@ -1386,7 +1389,7 @@ class ResearchOrchestrator:
         c2 = f"[{min(2, len(filtered))}]"
         c3 = f"[{min(3, len(filtered))}]"
         c4 = f"[{len(filtered)}]"
-        report_md = (
+        report_md = normalize_citation_spacing(
             f"## Executive Summary\n\n"
             f"*(DEMO_MODE=1 offline preview — run inside a B3IQ sandbox or configure `B3IQ_API_KEY` for live multi-source research.)* "
             f"Evidence gathered across {len(filtered)} sources shows that **{topic}** achieves its largest operational gains when "

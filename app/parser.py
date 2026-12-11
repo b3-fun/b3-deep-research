@@ -23,6 +23,32 @@ _UNSAFE_SVG_SELF_CLOSING_RE = re.compile(
 )
 _ON_ATTR_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _JS_URI_RE = re.compile(r"""(?:href|xlink:href)\s*=\s*["']\s*javascript:[^"']*["']""", re.IGNORECASE)
+_CODE_SPAN_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
+_ADJACENT_CITATIONS_RE = re.compile(r"(\[\d+\])[ \t]+(?=\[\d+\])")
+_MULTI_SPACE_BEFORE_CIT_RE = re.compile(r"[ \t]{2,}(\[\d+\])")
+_SPACE_AFTER_CIT_BEFORE_PUNCT_RE = re.compile(r"(\[\d+\])[ \t]+([.,;:!?)])(?!\.)")
+_STRAY_SPACE_BEFORE_PUNCT_RE = re.compile(r"(?<=[A-Za-z0-9\)\]\*`])[ \t]+([.,;:!?])(?=\s|$|[\)\]]|[\"'])")
+
+
+def normalize_citation_spacing(text: str | None) -> str:
+    """Normalize whitespace around inline [n] citations and trailing punctuation outside code blocks."""
+    if not text:
+        return ""
+    parts = _CODE_SPAN_SPLIT_RE.split(text)
+    for idx in range(0, len(parts), 2):
+        seg = parts[idx]
+        if not seg:
+            continue
+        # Collapse spaces between consecutive citations: "[3] [7] [11]" -> "[3][7][11]"
+        seg = _ADJACENT_CITATIONS_RE.sub(r"\1", seg)
+        # Collapse multiple horizontal spaces before a citation
+        seg = _MULTI_SPACE_BEFORE_CIT_RE.sub(r" \1", seg)
+        # Remove stray whitespace between citation(s) and punctuation: "[11] ." -> "[11]."
+        seg = _SPACE_AFTER_CIT_BEFORE_PUNCT_RE.sub(r"\1\2", seg)
+        # Remove stray horizontal whitespace before prose punctuation (preserving ellipsis "..." and decimals ".5")
+        seg = _STRAY_SPACE_BEFORE_PUNCT_RE.sub(r"\1", seg)
+        parts[idx] = seg
+    return "".join(parts)
 
 
 def strip_html(text: str | None) -> str:

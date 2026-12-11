@@ -4,6 +4,21 @@
 :root {
   --bg-code: var(--ov-inset);
   --code-fg: var(--app-ptext);
+  --cov-seg-0: #3f3f46;
+  --cov-seg-1: #52525b;
+  --cov-seg-2: #71717a;
+  --cov-seg-3: #a1a1aa;
+  --cov-seg-4: #c4c4cc;
+  --cov-seg-other: #d4d4d8;
+}
+
+:root[data-theme="dark"] {
+  --cov-seg-0: #e4e4e7;
+  --cov-seg-1: #a1a1aa;
+  --cov-seg-2: #71717a;
+  --cov-seg-3: #52525b;
+  --cov-seg-4: #3f3f46;
+  --cov-seg-other: #2e2f34;
 }
 
 html,
@@ -77,7 +92,16 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 6px 12px;
+  padding: 8px 6px 10px;
+}
+
+.sidebar-cta {
+  padding: 0 4px 10px;
+}
+
+.sidebar-new-btn {
+  width: 100%;
+  min-height: 34px;
 }
 
 .brand-lockup {
@@ -239,10 +263,18 @@ body {
 }
 
 .topbar {
-  min-height: 52px;
+  min-height: 50px;
   flex-shrink: 0;
   background: var(--app-tbg);
-  padding: 8px 24px 8px 16px;
+  padding: 8px 24px;
+  display: flex;
+  align-items: center;
+}
+
+.topbar-inner {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -284,7 +316,7 @@ body {
 .main-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 28px 64px 16px;
+  padding: 10px 24px 56px;
 }
 
 .panel-title {
@@ -496,13 +528,14 @@ body {
   color: var(--app-stext);
 }
 
-/* Dossier View */
+/* Dossier View — aligned cleanly to topbar-inner (1120px) */
 .dossier-view {
-  max-width: 980px;
+  width: 100%;
+  max-width: 1120px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 /* Clean Borderless Header Block — Title Appears ONCE */
@@ -689,10 +722,14 @@ body {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.metrics-strip > * {
+  padding: 12px 16px;
+}
+
 .metric-tile {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 /* Segmented Tabs (.b3-tabs) */
@@ -715,7 +752,7 @@ body {
 .tab-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 /* Render Preview Card */
@@ -734,13 +771,113 @@ body {
   display: block;
 }
 
-/* Evidence Visualization Card (OvCard[data-kind="box"] + OvPanelHead, ZERO nested grey box) */
-.inline-chart-box {
-  gap: 4px;
+/* Compact Inline Source Coverage Strip (~74px tall, neutral zinc ramp) */
+.source-coverage-card {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
-.chart-body {
-  padding: 14px 16px 12px;
+.coverage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.coverage-head-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.coverage-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--app-ptext);
+}
+
+.coverage-meta {
+  font-size: 12px;
+  color: var(--app-stext);
+}
+
+.coverage-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--app-track);
+}
+
+.coverage-seg {
+  height: 100%;
+  min-width: 4px;
+  border-radius: 2px;
+}
+
+.coverage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.coverage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--app-ptext);
+  white-space: nowrap;
+}
+
+.coverage-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.coverage-domain {
+  font-weight: 500;
+  color: var(--app-ptext);
+}
+
+.coverage-sep {
+  color: var(--app-ttext);
+}
+
+.coverage-val {
+  font-weight: 600;
+  color: var(--app-stext);
+}
+
+.coverage-more {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-family: var(--b3-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-stext);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .coverage-more:hover {
+    color: var(--app-ptext);
+    text-decoration: underline;
+  }
 }
 
 .chart-body svg,
@@ -752,9 +889,9 @@ body {
 
 /* Report Typography — OvCard */
 .report-prose {
-  padding: 26px 30px;
+  padding: 20px 26px;
   font-size: 14.5px;
-  line-height: 1.72;
+  line-height: 1.68;
   color: var(--app-ptext);
   overflow-wrap: break-word;
 }
@@ -878,10 +1015,10 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin: 0 2px;
-  padding: 0 5px;
-  min-width: 21px;
-  min-height: 18px;
+  margin: 0;
+  padding: 0 4.5px;
+  min-width: 20px;
+  min-height: 17px;
   font-family: var(--b3-font-sans);
   font-size: 11px;
   font-weight: 600;
@@ -893,6 +1030,10 @@ body {
   cursor: pointer;
   vertical-align: baseline;
   transition: background-color 140ms ease;
+}
+
+.cit-chip + .cit-chip {
+  margin-left: 2px;
 }
 
 @media (hover: hover) and (pointer: fine) {

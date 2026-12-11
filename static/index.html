@@ -39,11 +39,14 @@
             <span class="brand-sub">B3IQ Studio</span>
           </div>
         </div>
-        <button type="button" class="b3-btn b3-btn-raised" data-size="sm" id="btn-new-research" title="New research (N)">
+      </div>
+
+      <div class="sidebar-cta">
+        <button type="button" class="b3-btn b3-btn-brand sidebar-new-btn" data-size="sm" id="btn-new-research" title="New dossier (N)">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
           </svg>
-          <span>New</span>
+          <span>New dossier</span>
         </button>
       </div>
 
@@ -73,49 +76,51 @@
 
     <div class="workspace">
       <header class="topbar">
-        <div class="topbar-left">
-          <button
-            type="button"
-            class="b3-btn b3-btn-raised mobile-only"
-            data-size="sm"
-            data-icon
-            id="btn-menu"
-            aria-label="Toggle dossier sidebar"
-            aria-expanded="false"
-          >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <nav class="topbar-crumb" aria-label="Breadcrumb">
-            <span class="crumb-root">Deep Research</span>
-            <span class="crumb-sep" aria-hidden="true">/</span>
-            <span class="crumb-leaf" id="topbar-title">New brief</span>
-          </nav>
-          <span class="b3-pill" data-tone="warning" id="demo-badge" hidden>Demo preview</span>
-        </div>
-        <div class="topbar-right">
-          <span class="b3-pill" data-tone="quiet" id="connection-pill">
-            <span class="b3-live-dot" id="connection-dot" aria-hidden="true"></span>
-            <span id="connection-label">Connected</span>
-          </span>
-          <button
-            type="button"
-            class="b3-btn b3-btn-raised"
-            data-size="sm"
-            data-icon
-            id="btn-theme-toggle"
-            aria-label="Toggle color theme"
-            title="Toggle light/dark theme"
-          >
-            <svg class="icon-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4"/>
-              <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-            </svg>
-            <svg class="icon-moon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-            </svg>
-          </button>
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <button
+              type="button"
+              class="b3-btn b3-btn-raised mobile-only"
+              data-size="sm"
+              data-icon
+              id="btn-menu"
+              aria-label="Toggle dossier sidebar"
+              aria-expanded="false"
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <nav class="topbar-crumb" aria-label="Breadcrumb">
+              <span class="crumb-root">Deep Research</span>
+              <span class="crumb-sep" aria-hidden="true">/</span>
+              <span class="crumb-leaf" id="topbar-title">New brief</span>
+            </nav>
+            <span class="b3-pill" data-tone="warning" id="demo-badge" hidden>Demo preview</span>
+          </div>
+          <div class="topbar-right">
+            <span class="b3-pill" data-tone="quiet" id="connection-pill">
+              <span class="b3-live-dot" id="connection-dot" aria-hidden="true"></span>
+              <span id="connection-label">Connected</span>
+            </span>
+            <button
+              type="button"
+              class="b3-btn b3-btn-raised"
+              data-size="sm"
+              data-icon
+              id="btn-theme-toggle"
+              aria-label="Toggle color theme"
+              title="Toggle light/dark theme"
+            >
+              <svg class="icon-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              <svg class="icon-moon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -359,7 +364,7 @@
           <!-- Tab: Report -->
           <div class="tab-panel" id="panel-report" role="tabpanel">
             <div class="render-strip b3-card" data-kind="box" id="render-strip" hidden></div>
-            <div class="inline-chart-box b3-card" data-kind="box" id="inline-chart-box" hidden></div>
+            <div class="source-coverage-card b3-card" id="inline-chart-box" hidden></div>
             <article class="report-prose b3-card" id="report-prose"></article>
             <section class="citations-footer b3-card" data-kind="box" id="citations-footer" hidden>
               <div class="b3-panel-head">

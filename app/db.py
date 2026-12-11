@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .parser import normalize_citation_spacing
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -577,8 +579,8 @@ class DossierStore:
         data = self._row_to_summary(row)
         data["angle"] = row["angle"]
         data["sub_questions"] = _loads(row["sub_questions_json"], [])
-        data["executive_summary"] = row["executive_summary"]
-        data["report_markdown"] = row["report_markdown"]
+        data["executive_summary"] = normalize_citation_spacing(row["executive_summary"])
+        data["report_markdown"] = normalize_citation_spacing(row["report_markdown"])
         data["citation_stats"] = _loads(row["citation_stats_json"], {})
         data["telemetry"] = _loads(row["telemetry_json"], {})
         data["error"] = _loads(row["error_json"], None)
@@ -659,7 +661,7 @@ class DossierStore:
             "sources_config": _loads(r["sources_config_json"], []),
             "verify_with_code": bool(r["verify_with_code"]),
             "status": r["status"],
-            "executive_summary": r["executive_summary"],
+            "executive_summary": normalize_citation_spacing(r["executive_summary"]),
             "citation_stats": _loads(r["citation_stats_json"], {}),
             "demo_mode": bool(r["demo_mode"]),
             "source_count": int(r["source_count"]) if "source_count" in keys else 0,

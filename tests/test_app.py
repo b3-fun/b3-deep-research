@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.parser import audit_citations, extract_chart_svg, parse_arxiv_output, sanitize_svg
+from app.parser import audit_citations, extract_chart_svg, normalize_citation_spacing, parse_arxiv_output, sanitize_svg
 from app.researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
 
 ARXIV_ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -414,6 +414,9 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
         assert './b3iq-ui.css' in html
         assert './styles.css' in html
         assert './app.js' in html
+        assert 'class="topbar-inner"' in html
+        assert 'class="b3-btn b3-btn-brand sidebar-new-btn"' in html
+        assert 'source-coverage-card' in html
         # Zero external CDN scripts or stylesheets (must work under egress: deny)
         assert "https://cdn" not in html
         assert "fonts.googleapis.com" not in html
@@ -425,11 +428,14 @@ def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
 
         css = client.get("/styles.css")
         assert css.status_code == 200
+        assert ".topbar-inner" in css.text
+        assert ".source-coverage-card" in css.text
         assert css.headers["cache-control"] == "private, no-cache"
 
         js = client.get("/app.js")
         assert js.status_code == 200
         assert "./api/" in js.text
+        assert "normalizeCitationSpacing" in js.text
         assert js.headers["cache-control"] == "private, no-cache"
 
         for font_path in ("/manrope.woff2", "/geist-mono.woff2"):
@@ -465,6 +471,40 @@ def test_evidence_chart_never_renders_degenerate_single_bar() -> None:
     assert "rgba(63,63,70,0.78)" in svg
     assert "aws.amazon.com" in svg
     assert "github.com" in svg
+
+    # Tied top domains must NOT receive an arbitrary single-tie Cobalt highlight
+    tied_sources = [
+        {"provider": "web", "url": "https://dev.to/a", "title": "A", "snippet": "x" * 200},
+        {"provider": "web", "url": "https://dev.to/b", "title": "B", "snippet": "x" * 200},
+        {"provider": "web", "url": "https://krova.cloud/a", "title": "C", "snippet": "x" * 200},
+        {"provider": "web", "url": "https://krova.cloud/b", "title": "D", "snippet": "x" * 200},
+        {"provider": "web", "url": "https://github.com/org/repo", "title": "E", "snippet": "x" * 200},
+    ]
+    tied_svg = build_evidence_distribution_svg(tied_sources)
+    assert is_degenerate_chart_svg(tied_svg) is False
+    assert "#306aff" not in tied_svg
+    assert "rgba(63,63,70,0.78)" in tied_svg
+
+
+def test_citation_spacing_normalization() -> None:
+    raw = (
+        "achieving sub-100ms latencies on optimized hardware [3] [7] [11] . "
+        "This performance gap persists [1] , though edge cases remain [2] [4] ; "
+        "see (details [5] ) !\n\n"
+        "| Metric | Value |\n"
+        "| --- | ---: |\n"
+        "| Memory | O(N) [1] |\n\n"
+        "Wait ... decimals like .5 or 0.5 stay intact.\n"
+        "Inline code `arr[0] [1] .` and fenced:\n"
+        "```python\nx = a [1] [2] .\n```\n"
+    )
+    cleaned = normalize_citation_spacing(raw)
+    assert "optimized hardware [3][7][11]. This performance gap" in cleaned
+    assert "persists [1], though edge cases remain [2][4]; see (details [5])!" in cleaned
+    assert "| Memory | O(N) [1] |" in cleaned
+    assert "Wait ... decimals like .5 or 0.5 stay intact." in cleaned
+    assert "`arr[0] [1] .`" in cleaned
+    assert "x = a [1] [2] ." in cleaned
 
 
 def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) -> None:
