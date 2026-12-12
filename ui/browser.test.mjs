@@ -69,3 +69,46 @@ test("shadcn fields, keyboard navigation, form data and confirmation", async t =
   assert.equal(await page.evaluate(() => answer), true)
   assert.deepEqual(errors, [])
 })
+
+test("the run inspector follows live events, opens agent output and clears between runs", async t => {
+  const browser = await chromium.launch({channel: "chrome"})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport: {width: 390, height: 844}})
+  page.setDefaultTimeout(4500)
+  await page.setContent('<!doctype html><html data-theme="dark"><body></body></html>')
+  for (const file of ["b3iq-ui.css", "b3iq-controls.css"]) await page.addStyleTag({path: dir + file})
+  for (const file of ["b3iq-controls.js", "b3iq-activity.js"]) await page.addScriptTag({path: dir + file})
+  await page.evaluate(() => {
+    const run = window.run = B3Activity.start({title: "Review"})
+    run.log("Render","Page ready")
+  })
+  await page.locator(".bm-trigger").click()
+  await page.locator(".bm-steps button").first().click()
+  await page.evaluate(() => {
+    run.snapshot({agents: Array.from({length:60}, (_, i) => ({
+      key:String(i), status:"running", label:"Layout "+i, detail:"Bearer example",
+      inspect: () => {window.inspected = i}
+    })), vms:61, costUsd:0.045})
+    run.log("Checks","Ready to compare")
+  })
+  await page.locator(".bm-index button").nth(59).click()
+  assert.equal(await page.locator(".bm-focus h3").innerText(),"Layout 59")
+  assert.equal(await page.locator(".bm-focus p").innerText(),"[hidden]")
+  await page.getByText("Timeline",{exact:true}).click()
+  assert.match(await page.locator(".bm-trace").innerText(),/Ready to compare/)
+  await page.getByText("Map",{exact:true}).first().click()
+  await page.locator(".bm-focus button").click()
+  await page.waitForFunction(() => window.inspected === 59)
+  await page.evaluate(() => {
+    run.end("Complete")
+    const next = B3Activity.start({title:"Another",mode:"demo"})
+    next.log("Sample","Example report")
+    next.end("Ready")
+  })
+  await page.locator(".bm-trigger").click()
+  await page.locator(".bm-dialog").getByText("Another",{exact:true}).waitFor()
+  assert.equal(await page.locator(".bm-node").count(),0)
+  assert.doesNotMatch(await page.locator(".bm-dialog").innerText(),/Layout 59|VMs|Ready to compare/)
+  await page.keyboard.press("Escape")
+  await page.locator(".bm-dialog").waitFor({state:"hidden"})
+})

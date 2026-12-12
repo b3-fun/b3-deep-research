@@ -42,3 +42,16 @@ const remove = await B3UI.confirm({
 ```
 
 Call `B3UI.unmount(container)` before replacing form markup and `B3UI.mount(container)` afterwards. The id follows the visible field or trigger. Checkbox and select triggers expose `.checked` and `.value`. Listen on the trigger, or use `FormData` to read named fields. Radix uses hidden elements for native form submission. Use `B3UI.alert` for acknowledgements and `B3UI.cn` for conditional classes. `cn` combines `clsx` and `tailwind-merge`.
+
+### Inspect a run
+
+Open **Map** on the activity bar to follow the tools used for a request. Select a
+step to filter the trace or switch to **Timeline** for the full sequence. For
+parallel tasks, select a worker to see its state and open its result when available.
+Only measured values appear in the live view. A missing price means unknown.
+
+Call `run.log(tool, message, {detail, tone})` with public summaries only. Use
+`run.snapshot({agents, vms, released, costUsd})` for observed metrics. Agents
+have a stable key, label, group, status and optional detail, duration in ms and
+inspect callback. Keep secrets, raw responses and user source out of the log.
+Activity is local to the page, with up to 10 recent runs and 160 events each.

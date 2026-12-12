@@ -74,13 +74,21 @@
     const summary = el("span","ba-summary");
     bar.append(name,mode);
     identity.append(icon("pulse"),el("span","ba-brand","B3IQ"),summary);
-    head.append(identity,time,toggle);
+    const mapHost = el("span","bm-host");
+    head.append(identity,time,mapHost,toggle);
     if (docked) head.append(dismiss);
     body.append(bar,list,follow);
     root.append(head,body);
     (target || document.body).append(root);
     let userOpen = false, pinned = true, queued = false, closeTimer;
     let selected;
+    const renderMap = B3UI.attachMap(mapHost, () => { userOpen = true; });
+    let pendingMap = false;
+    function refreshMap() {
+      if (pendingMap) return;
+      pendingMap = true;
+      queueMicrotask(() => { pendingMap = false; renderMap(selected); });
+    }
     const recent = [];
     function scroll() {
       if (queued) return;
@@ -130,6 +138,7 @@
     }
     function display(r, reset = false) {
       selected = r;
+      refreshMap();
       lastTop = 0;
       clearTimeout(closeTimer);
       pinned = true;
@@ -153,11 +162,14 @@
     function start(options) {
       const then = performance.now();
       const r = {
-        number:++number, title:safe(options.title || "Run",80), mode: options.mode || "live", rows:[],
+        number:++number, title:safe(options.title || "Run",80), mode: options.mode || "live", rows:[], events:[], agents:[],
         elapsed:()=> (r.until ?? performance.now()) - then,
       };
       recent.unshift(r);
-      if (recent.length > 10) recent.pop();
+      if (recent.length > 10) {
+        const oldest = recent.pop();
+        oldest.agents.length = 0;
+      }
       display(r,true);
       const ticker = setInterval(() => {
         if (selected === r && !root.hidden) time.textContent = seconds(r.elapsed());
@@ -175,9 +187,12 @@
           row.append(el("div","ba-detail",details));
           row.ontoggle = () => {if(row.open){userOpen=true;pinned=false;follow.hidden=false;}};
         }
+        r.events.push({tool:title, message:safe(message,185), detail:details, at:r.elapsed(), tone});
+        if (r.events.length>160) r.events.shift();
         r.rows.push(row);
         if (r.rows.length>160) r.rows.shift().remove();
         if (selected !== r) return;
+        refreshMap();
         list.append(row);
         scroll();
       }
@@ -204,7 +219,23 @@
           else expand(false);
         }, 2600);
       }
-      return {log,end,show:()=>{display(r);root.hidden=false;userOpen=true;expand(true);}};
+      // Only explicit, measured values enter the map. Never infer dollars
+      // or VM lifetimes from the time between browser events.
+      function snapshot(data = {}) {
+        if (Array.isArray(data.agents)) {
+          r.agents = data.agents.slice(0,64).map((a,i) => ({
+            key:safe(a.key ?? i,100), label:safe(a.label,100) || "Agent "+(i+1),
+            group:safe(a.group,100), status:safe(a.status,40) || "queued",
+            detail:safe(a.detail,480), ms:Number.isFinite(a.ms) && a.ms>=0 ? a.ms : undefined,
+            inspect:typeof a.inspect==="function" ? a.inspect : undefined,
+          }));
+        }
+        for (const metric of ["vms","released","costUsd"]) {
+          if (Number.isFinite(data[metric]) && data[metric]>=0) r[metric] = data[metric];
+        }
+        if (selected===r) refreshMap();
+      }
+      return {log,end,snapshot,show:()=>{display(r);root.hidden=false;userOpen=true;expand(true);}};
     }
     return {start};
   }
