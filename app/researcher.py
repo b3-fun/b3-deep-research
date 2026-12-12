@@ -958,14 +958,14 @@ class ResearchOrchestrator:
         num_q = 3 if depth == "quick" else 5
         num_web = 2 if depth == "quick" else 3
         prompt = (
-            "You are a principal research strategist. Decompose the user's research topic into a "
+            "Plan research in the reader's own words. Turn their question into a "
             "focused investigation plan.\n"
             f"Topic: {topic}\n"
             f"Depth: {depth}\n"
             f"Enabled source connectors: {', '.join(sources)}\n\n"
             "Return ONLY a valid JSON object with these keys:\n"
-            '  "title": crisp report title under 85 characters,\n'
-            '  "angle": one-sentence analytical framing of what tradeoffs/evidence matter most,\n'
+            '  "title": plain title naming the subject in at most 60 characters,\n'
+            '  "angle": one concrete question to answer in 18 words or fewer,\n'
             f'  "sub_questions": array of {num_q} concrete sub-questions,\n'
             f'  "web_queries": array of {num_web} targeted web search queries,\n'
             '  "arxiv_query": concise academic keyword query (no invalid operators),\n'
@@ -1601,7 +1601,11 @@ class ResearchOrchestrator:
 
         sub_qs_md = "\n".join(f"- {q}" for q in plan["sub_questions"])
         system_prompt = (
-            "You are a senior research analyst writing a rigorous technical dossier. "
+            "Answer the person who asked the question. Use their language and short, concrete sentences. "
+            "Start with a direct answer in at most 50 words. For comparisons, say which option fits each job and why. "
+            "Avoid jargon, inflated confidence and words like mandatory when evidence only shows a preference. "
+            "Do not describe a source as official unless it comes from the organization. "
+            "Keep the full answer under 400 words unless the user requests more detail. "
             "Every factual claim, number, benchmark, or mechanism MUST carry an inline numbered citation "
             "matching the provided evidence list, e.g. [1], [2]. Never invent citation numbers outside "
             f"1..{len(gathered)}. Be direct, concrete, and concise; avoid generic filler or hype. "
@@ -1618,12 +1622,12 @@ class ResearchOrchestrator:
             f"Numbered Evidence Corpus ({len(gathered)} sources):\n\n"
             + "\n\n---\n\n".join(evidence_blocks)
             + verif_section
-            + "\n\nWrite the complete Markdown dossier with these sections:\n"
+            + "\n\nWrite a short Markdown report with these sections:\n"
             "## Executive Summary\n"
-            "## Key Findings & Technical Analysis\n"
-            "## Quantitative & Empirical Verification\n"
-            "## Risks, Counter-Evidence & Open Questions\n"
-            "Use subheadings (###) and Markdown tables where comparisons clarify data. "
+            "## Evidence\n"
+            "## What was checked\n"
+            "## Limits\n"
+            "Use one compact table for comparisons. Omit redundant sections. Separate measurements from assumptions. "
             "Do NOT append a separate References list at the end (the UI renders structured citations)."
         )
 
