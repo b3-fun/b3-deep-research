@@ -16,7 +16,7 @@
   };
   function el(tag, cls, label) {
     const n = document.createElement(tag);
-    n.className = cls;
+    n.className = B3UI.cn(cls);
     if (label !== undefined) n.textContent = label;
     return n;
   }
@@ -117,8 +117,17 @@
       follow.hidden = pinned;
     };
     follow.onclick = () => { pinned = true; follow.hidden = true; scroll(); list.focus({preventScroll:true}); };
-    const picker = el("select","ba-picker");
-    picker.setAttribute("aria-label","Activity run");
+    const field = el("b3-select","ba-picker");
+    field.setAttribute("aria-label","Activity run");
+    bar.prepend(field);
+    B3UI.mount(bar);
+    const picker = bar.querySelector(".ba-picker");
+    function refreshPicker() {
+      const options = recent.map((v,i) => ({
+        label: v.title+" · #"+v.number+(v.done?"":" · Running"), value: String(i),
+      }));
+      B3UI.setOptions(picker, options, String(recent.indexOf(selected)));
+    }
     function display(r, reset = false) {
       selected = r;
       lastTop = 0;
@@ -126,8 +135,7 @@
       pinned = true;
       follow.hidden = true;
       if (reset) { root.hidden = false; userOpen = false; expand(true); }
-      picker.replaceChildren(...recent.map((v,i)=>new Option(v.title+" · #"+v.number+(v.done?"":" · Running"),String(i))));
-      picker.value = String(recent.indexOf(r));
+      refreshPicker();
       picker.hidden = recent.length < 2;
       name.hidden = !picker.hidden;
       name.textContent = r.title;
@@ -140,7 +148,6 @@
       list.replaceChildren(...r.rows);
       scroll();
     }
-    bar.prepend(picker);
     picker.onchange = () => {userOpen = true; display(recent[Number(picker.value)]);};
     let number = 0;
     function start(options) {
@@ -183,8 +190,7 @@
         log("Result",r.summary,{tone});
         r.done = true;
         if (selected !== r) {
-          const opt = picker.options[recent.indexOf(r)];
-          if(opt) opt.textContent=r.title+" · #"+r.number;
+          refreshPicker();
           return;
         }
         const keep = pinned;

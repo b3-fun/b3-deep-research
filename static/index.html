@@ -21,6 +21,7 @@
   </script>
   <link rel="stylesheet" href="./b3iq-ui.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="/b3iq-controls.css">
 </head>
 <body>
   <div class="app-shell">
@@ -48,7 +49,7 @@
 
       <div class="sidebar-search">
         <label for="dossier-search" class="visually-hidden">Search saved reports</label>
-        <input
+        <b3-input
           id="dossier-search"
           class="b3-input b3-sunken"
           data-size="sm"
@@ -56,7 +57,7 @@
           placeholder="Search reports… (/)"
           autocomplete="off"
           spellcheck="false"
-        >
+        ></b3-input>
       </div>
 
       <div class="sidebar-meta">
@@ -124,7 +125,7 @@
           <p class="hero-sub">Choose sources and check the evidence behind each claim.</p>
           <form class="composer-panel b3-card" data-kind="tile" id="research-form">
             <label for="topic-input" class="b3-heading">Research question</label>
-            <textarea
+            <b3-textarea
               id="topic-input"
               class="b3-sunken"
               rows="3"
@@ -132,26 +133,26 @@
               required
               minlength="3"
               maxlength="600"
-            ></textarea>
+            ></b3-textarea>
 
             <div class="composer-controls">
               <div class="control-group">
                 <span class="b3-label">Sources</span>
                 <div class="toggle-row" role="group" aria-label="Evidence sources">
                   <label class="chip-toggle">
-                    <input type="checkbox" name="source" value="web" checked>
+                    <b3-checkbox name="source" value="web" checked></b3-checkbox>
                     <span>Web</span>
                   </label>
                   <label class="chip-toggle">
-                    <input type="checkbox" name="source" value="arxiv" checked>
+                    <b3-checkbox name="source" value="arxiv" checked></b3-checkbox>
                     <span>arXiv</span>
                   </label>
                   <label class="chip-toggle">
-                    <input type="checkbox" name="source" value="hn" checked>
+                    <b3-checkbox name="source" value="hn" checked></b3-checkbox>
                     <span>Hacker News</span>
                   </label>
                   <label class="chip-toggle">
-                    <input type="checkbox" name="source" value="wikipedia" checked>
+                    <b3-checkbox name="source" value="wikipedia" checked></b3-checkbox>
                     <span>Wikipedia</span>
                   </label>
                 </div>
@@ -159,23 +160,17 @@
 
               <div class="control-group">
                 <span class="b3-label">Depth</span>
-                <div class="segmented" role="radiogroup" aria-label="Research depth">
-                  <label class="seg-opt">
-                    <input type="radio" name="depth" value="quick">
-                    <span>Quick</span>
-                  </label>
-                  <label class="seg-opt">
-                    <input type="radio" name="depth" value="deep" checked>
-                    <span>Deep</span>
-                  </label>
-                </div>
+                <b3-radio-group name="depth" value="deep" aria-label="Research depth">
+                  <b3-radio value="quick">Quick</b3-radio>
+                  <b3-radio value="deep">Deep</b3-radio>
+                </b3-radio-group>
               </div>
 
               <div class="control-group">
                 <span class="b3-label">Checks</span>
                 <label class="switch-row">
-                  <input type="checkbox" id="verify-code-toggle" checked>
-                  <span>Verify with Python</span>
+                  <b3-checkbox id="verify-code-toggle" checked></b3-checkbox>
+                  <span id="verify-label">Verify with Python</span>
                 </label>
               </div>
             </div>
@@ -365,7 +360,7 @@
               <div class="followup-list" id="followup-list"></div>
               <form class="followup-form" id="followup-form">
                 <label for="followup-input" class="visually-hidden">Ask a follow-up question about this report</label>
-                <input
+                <b3-input
                   id="followup-input"
                   class="b3-input b3-sunken followup-input"
                   type="text"
@@ -373,7 +368,7 @@
                   minlength="2"
                   maxlength="1200"
                   autocomplete="off"
-                >
+                ></b3-input>
                 <button type="submit" class="b3-btn b3-btn-raised" data-size="sm" id="btn-followup-send">
                   <span id="btn-followup-label">Ask</span>
                 </button>
@@ -431,6 +426,7 @@
   <!-- Toast feedback -->
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="/b3iq-controls.js"></script>
   <script src="/b3iq-activity.js"></script>
   <script type="module" src="./app.js"></script>
 </body>

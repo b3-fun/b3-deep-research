@@ -1,0 +1,74 @@
+/* Only emit utilities referenced in the kit. No preflight reset of the host app. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" source(none);
+@source "./*.tsx";
+
+:root { --hp4-focus: var(--hp4-accent); --app-control-line: var(--app-gray-400); }
+b3-input,b3-textarea,b3-select,b3-checkbox,b3-radio-group,[data-b3-ui] [hidden] { display:none !important }
+[data-b3-ui] :is(button,input,textarea), [data-slot="alert-dialog-content"], [data-slot="select-content"] {
+  box-sizing:border-box;
+  font-family:var(--b3-font-sans);
+}
+[data-b3-ui] :is(input,textarea,button) { appearance:none }
+[data-b3-ui] input[type=number] { appearance:textfield }
+[data-b3-ui] input::-webkit-inner-spin-button,
+[data-b3-ui] input::-webkit-outer-spin-button,
+[data-b3-ui] input::-webkit-search-cancel-button { appearance:none; margin:0 }
+[data-b3-ui] :where(.border:not(.b3-sunken)) { border-style:solid }
+[data-b3-ui] .b3-sunken { border:0 }
+[data-b3-ui] .b3-sunken:focus-visible {
+  outline:0; box-shadow:inset 0 0 0 1px var(--hp4-focus), 0 0 0 3px color-mix(in srgb,var(--hp4-focus) 16%,transparent);
+}
+[data-b3-ui] [type=file].sr-only { @apply sr-only; padding:0; border:0 }
+[data-b3-ui] [data-slot=select-trigger] { background-image:none }
+[data-b3-ui] [data-slot=select-trigger][data-state=open] { border-color:var(--hp4-focus) }
+[data-slot=alert-dialog-content] :is(h2,p) { overflow-wrap:anywhere }
+[data-b3-ui] [data-slot=checkbox] {
+  display:inline-grid; place-items:center; vertical-align:middle; padding:0; margin:0;
+  border-style:solid; width:18px; height:18px; min-height:18px;
+}
+[data-slot=checkbox] svg { width:14px; height:14px; stroke-width:2.75 }
+[data-slot=select-trigger] [data-slot=select-value] { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+[data-slot=select-trigger] svg { flex:none; width:16px; height:16px }
+[data-slot=select-content], [data-slot=alert-dialog-content] { font:500 14px/1.5 var(--b3-font-sans); letter-spacing:-.01em }
+[data-slot=select-content] [data-slot=select-item] { text-align:left; white-space:normal; overflow-wrap:anywhere }
+[data-slot=select-item][data-highlighted] { background:var(--hp4-surface-2) }
+[data-slot=alert-dialog-content] .b3-btn-danger { background:var(--hp4-red-600); color:var(--hp4-accent-ink) }
+[data-slot=alert-dialog-content] .b3-btn-danger:hover { background:var(--hp4-danger) }
+.ba-root .ba-picker { min-height:0; background-image:none }
+.ba-root .ba-picker svg { width:14px; height:14px }
+
+/* Cover icon-only actions, custom tabs, expanders and controls added after load. */
+:is(button,[role=button],[role=tab],[role=option],[role=menuitem],summary,a[href],label:has(:is([role=checkbox],[role=radio],[role=combobox]):enabled)):not(:disabled,[aria-disabled=true],[data-disabled]) {
+  @apply cursor-pointer!;
+  -webkit-tap-highlight-color:transparent;
+}
+:where(button,[role=button],[role=tab],[role=option],summary,a[href]) {
+  transition:color 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, filter 140ms ease-out, scale 100ms ease-out;
+}
+:is(button,[role=button],[role=tab],a[href],summary):is(:disabled,[aria-disabled=true],[data-disabled]) {
+  @apply cursor-not-allowed!; scale:none; filter:none;
+}
+:is(button,[role=button],[role=tab],a[href],summary):focus-visible {
+  outline:2px solid var(--hp4-focus); outline-offset:2px;
+}
+@media(hover:hover) {
+  :is(button,summary,a[href],[role=button],[role=tab]):not(:disabled,[aria-disabled=true],[data-disabled]):hover {
+    filter:brightness(.94);
+  }
+  :root[data-theme=dark] :is(button,[role=button],[role=tab],summary,a[href]):not(:disabled,[aria-disabled=true],[data-disabled]):hover { filter:brightness(1.13) }
+}
+@media(prefers-reduced-motion:no-preference) {
+  :is(button,[role=button],[role=tab],summary,a[href]):not(.b3-btn,:disabled,[aria-disabled=true],[data-disabled]):active { scale:.98 }
+}
+@media(prefers-reduced-motion:reduce) {
+  :is(button,[role=button],[role=tab],summary,a[href],[data-slot]) { transition:none !important; animation:none !important }
+  :is(button,[role=button],[role=tab],summary,a[href]):active { scale:none !important }
+}
+:is(button,[role=button],[role=tab],summary,a[href])[aria-disabled=true]:active { transform:none; scale:none }
+@media(prefers-reduced-motion:no-preference) {
+  .b3-btn {
+    transition:transform var(--hp4-duration-press) var(--hp4-ease), filter 140ms ease-out,
+      background-color var(--hp4-duration-hover) ease, box-shadow var(--hp4-duration-hover) ease, color var(--hp4-duration-hover) ease;
+  }
+}

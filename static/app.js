@@ -1,5 +1,7 @@
-// B3 Deep Research Studio — zero-dependency client using relative URLs (./api/...)
+// B3 Deep Research Studio — relative API URLs (./api/...)
 // Works identically at https://<app>.b3iq.app/ and behind /sbx/<host>/<port>/<token>/.
+
+B3UI.mount();
 
 const state = {
   dossiers: [],
@@ -377,7 +379,7 @@ async function loadConfig() {
     if (cfg.demo_mode) {
       document.querySelector(".hero-sub").textContent =
         "Try a saved example with sources. Other questions open a research plan.";
-      els.verifyToggle.nextElementSibling.textContent = "Check citation numbers";
+      document.getElementById("verify-label").textContent = "Check citation numbers";
     }
     state.offline = false;
     syncConnectionStatus();
@@ -719,7 +721,7 @@ function renderSidebarList() {
     const active = item.id === state.activeId;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `dossier-item${active ? " active" : ""}`;
+    btn.className = B3UI.cn("dossier-item", active && "active");
     if (active) btn.setAttribute("aria-current", "page");
     btn.addEventListener("click", () => openDossier(item.id));
 
@@ -733,7 +735,7 @@ function renderSidebarList() {
     const st = dossierStatusMeta(item.status);
     if (st.icon) {
       const iconWrap = document.createElement("span");
-      iconWrap.className = `dossier-status-icon tone-${st.tone}`;
+      iconWrap.className = B3UI.cn("dossier-status-icon", `tone-${st.tone}`);
       iconWrap.title = st.label;
       iconWrap.appendChild(makeSvgIcon(st.icon, 12, st.spin ? "icon-spin" : ""));
       meta.appendChild(iconWrap);
@@ -2308,14 +2310,14 @@ async function startResearch(example = "") {
   if (els.btnStart.disabled) return;
   const topic = example || els.topicInput.value.trim();
   if (topic.length < 3) return;
-  const sources = example ? ["web", "arxiv"] : [...els.researchForm.querySelectorAll('input[name="source"]:checked')].map(
-    (el) => el.value
-  );
+  const sources = example ? ["web", "arxiv"] : [...els.researchForm.querySelectorAll('[role="checkbox"][name="source"]')]
+    .filter(control => control.checked)
+    .map(control => control.value);
   if (!sources.length) {
     toast("Select at least one evidence source.");
     return;
   }
-  const depthEl = els.researchForm.querySelector('input[name="depth"]:checked');
+  const depthEl = els.researchForm.querySelector('[role="radiogroup"] [role="radio"][aria-checked="true"]');
   const depth = depthEl ? depthEl.value : "deep";
   const verify_with_code = els.verifyToggle.checked;
 
@@ -2531,11 +2533,17 @@ els.btnRenderCard.addEventListener("click", async () => {
 els.btnDelete.addEventListener("click", async () => {
   if (!state.activeDossier) return;
   const id = state.activeDossier.id;
-  if (!window.confirm("Delete this report and its saved sources?")) return;
+  if (!await B3UI.confirm({
+    title: "Delete this report?",
+    description: "The report and its saved sources will be removed from this workspace.",
+    confirmLabel: "Delete report",
+    cancelLabel: "Cancel",
+    destructive: true,
+  })) return;
   try {
     await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`, { method: "DELETE" });
     toast("Report deleted");
-    showComposer();
+    if (state.activeId === id) showComposer();
     await loadDossiers();
   } catch (err) {
     toast(`Delete failed: ${err.message}`);
@@ -2544,6 +2552,7 @@ els.btnDelete.addEventListener("click", async () => {
 
 // Keyboard shortcuts (/ focus search, n new research, Escape close menus/mobile sidebar)
 document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.target.closest?.('[role="alertdialog"], [role="listbox"], [role="combobox"]')) return;
   const tag = (e.target && e.target.tagName) || "";
   const typing = tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable;
   if (e.key === "Escape") {

@@ -362,84 +362,30 @@ body {
 .chip-toggle {
   display: inline-flex;
   align-items: center;
-  cursor: pointer;
-}
-
-.chip-toggle input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.chip-toggle span {
-  display: inline-flex;
-  align-items: center;
+  gap: 7px;
   height: var(--b3-ctrl-h-sm);
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: var(--b3-ctrl-radius);
   background: var(--app-track);
   color: var(--app-stext);
   font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
+  user-select: none;
   transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease, transform var(--hp4-duration-press) var(--hp4-ease);
 }
 
-.chip-toggle:active span {
-  transform: scale(0.96);
-}
-
-.chip-toggle input:checked + span {
+.chip-toggle:has([role="checkbox"][aria-checked="true"]) {
   background: var(--app-raised-bg);
   box-shadow: var(--app-raised);
   color: var(--app-ptext);
-  font-weight: 600;
 }
 
-.chip-toggle input:focus-visible + span {
-  outline: 2px solid var(--hp4-accent);
-  outline-offset: 2px;
+@media (hover: hover) and (pointer: fine) {
+  .chip-toggle:hover, .switch-row:hover { color: var(--hp4-accent-text); }
 }
 
-.segmented {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: var(--b3-ctrl-h-sm);
-  padding: 3px;
-  border-radius: var(--b3-ctrl-radius);
-  background: var(--app-track);
-}
-
-.seg-opt {
-  position: relative;
-  height: 100%;
-  cursor: pointer;
-}
-
-.seg-opt input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.seg-opt span {
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-  padding: 0 11px;
-  border-radius: var(--b3-ctrl-inner-radius);
-  font-size: 13px;
-  color: var(--app-stext);
-  font-weight: 500;
-  transition: background-color var(--hp4-duration-hover) ease, color var(--hp4-duration-hover) ease, box-shadow var(--hp4-duration-hover) ease;
-}
-
-.seg-opt input:checked + span {
-  background: var(--app-raised-bg);
-  color: var(--app-ptext);
-  font-weight: 600;
-  box-shadow: var(--app-raised);
-}
+.chip-toggle:active { transform: scale(0.98); }
 
 .switch-row {
   display: inline-flex;
@@ -449,11 +395,6 @@ body {
   font-size: 13px;
   color: var(--app-ptext);
   cursor: pointer;
-}
-
-.switch-row input {
-  width: 15px;
-  height: 15px;
 }
 
 .composer-actions {
@@ -1482,8 +1423,6 @@ body {
 .composer-title, .dossier-header h1 { font-size:var(--app-title); font-weight:600 }
 .composer-panel textarea { font-size:16px; min-height:126px; line-height:1.5 }
 .composer-controls { justify-content:space-between }
-.chip-toggle span::before { content:""; display:inline-block; margin-right:7px; width:12px; height:12px; border-radius:3px; border:1px solid var(--app-stext) }
-.chip-toggle input:checked + span::before { background:var(--app-ptext); box-shadow:inset 0 0 0 2px var(--app-pbg); border-color:var(--app-ptext) }
 .dossier-head-copy { align-items:flex-start }
 .dossier-view { gap:18px }
 .reading-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(276px,29%); gap:18px; align-items:start }
@@ -1510,7 +1449,7 @@ body {
 }
 @media (max-width:767px) {
   .composer-actions #btn-start-research { width:100% }
-  .prompt-pill,.chip-toggle span,.segmented { min-height:44px }
+  .prompt-pill,.chip-toggle,.control-group [role="radiogroup"] { min-height:44px }
   .tabs-bar { flex-wrap:wrap; height:auto }
   .cit-chip { min-height:32px; min-width:32px }
 }
@@ -1523,7 +1462,6 @@ body {
   .composer-controls .control-group:last-child { flex:1 1 142px; }
   .switch-row { height:44px; line-height:1.35; }
   .toggle-row { display:grid; grid-template-columns:auto auto; }
-  .toggle-row .chip-toggle span { width:100%; }
   .tabs-bar { min-height:38px; }
   .tabs-bar > button { min-height:32px; }
   .report-prose th,.report-prose td { padding:8px 6px; }
