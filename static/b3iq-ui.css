@@ -940,3 +940,69 @@ input[type="radio"] {
   }
   .b3-btn:active:not(:disabled) { transform: none; }
 }
+
+/* B3IQ activity panel */
+.ba-root {
+  --ba-muted:var(--app-stext);
+  font:500 13px/1.45 var(--b3-font-sans);
+  letter-spacing:-.01em;color:var(--app-ptext);text-align:left;
+  padding:4px;isolation:isolate;
+}
+.ba-root[hidden],.ba-root [hidden]{display:none!important}
+.ba-root.ba-dock{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));width:min(458px,calc(100vw - 36px));z-index:80;box-shadow:0 0 0 1px var(--app-pborder),var(--hp4-elevation-lg)}
+.ba-root.ba-folded.ba-dock{width:fit-content;max-width:calc(100vw - 36px)}
+.ba-root.ba-inline{width:100%;box-shadow:var(--ov-card-shadow)}
+.ba-root .ba-head{cursor:pointer;padding:7px 8px 7px 11px;gap:8px;min-height:42px;background:var(--ov-panel)}
+.ba-root svg{width:15px;height:15px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ba-root .ba-label,.ba-root .ba-bar{min-width:0;display:flex;align-items:center;gap:7px}
+.ba-root .ba-label{margin-right:auto;font-size:13px;font-weight:600}
+.ba-root .ba-brand{font-weight:800;letter-spacing:-.055em}
+.ba-root .ba-summary,.ba-root .ba-title,.ba-root .ba-picker{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ba-root .ba-summary,.ba-root .ba-mode,.ba-root .ba-stamp,.ba-root .ba-time{color:var(--ba-muted)}
+.ba-root .ba-label svg{color:var(--hp4-accent-text)}
+.ba-root[data-status=error] .ba-label svg,.ba-root .ba-row[data-tone=error] :is(svg,.ba-text){color:var(--hp4-danger)}
+.ba-root .ba-row[data-tone=success] svg{color:var(--hp4-live-text)}
+.ba-root .ba-row[data-tone=warning] svg{color:var(--hp4-warm-text)}
+.ba-root .ba-stamp,.ba-root .ba-time{white-space:nowrap;font:400 11px/1.5 var(--b3-font-mono);font-variant-numeric:tabular-nums}
+.ba-root .ba-time{font-size:12px}
+.ba-root .ba-control{width:28px;min-width:28px;height:28px;min-height:28px;padding:0;border-radius:7px;color:var(--app-ptext)}
+.ba-root .ba-body{position:relative}
+.ba-root .ba-bar{padding:12px 12px 9px;justify-content:space-between}
+.ba-root .ba-title,.ba-root .ba-picker{font:650 14px/1.45 var(--b3-font-sans);letter-spacing:-.02em;color:var(--app-ptext)}
+.ba-root .ba-picker{max-width:75%;background-color:var(--ov-card);cursor:pointer;border:none;box-shadow:none;height:auto;padding:2px}
+.ba-root .ba-mode{display:inline-flex;align-items:center;gap:6px;font:500 12px/1.4 var(--b3-font-sans);white-space:nowrap}
+.ba-root[data-mode=live][data-status=active] .ba-mode:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--hp4-live);box-shadow:0 0 0 3px var(--hp4-live-soft)}
+.ba-root .ba-list{max-height:min(34dvh,265px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--app-pborder) transparent;padding:0 4px 4px}
+.ba-root .ba-row{border:none;margin:0;padding:0;border-radius:0;box-shadow:none;background:none}
+.ba-root .ba-row+.ba-row{border-top:1px solid var(--app-sborder)}
+.ba-root .ba-line{display:grid;grid-template-columns:16px minmax(68px,23%) minmax(0,1fr) max-content;gap:8px;align-items:start;padding:9px 8px;color:var(--app-ptext);font:500 12px/1.5 var(--b3-font-sans);overflow-wrap:anywhere;letter-spacing:-.005em;list-style:none}
+.ba-root .ba-line>svg{color:var(--ba-muted);margin-top:2px}
+.ba-root .ba-tool{font-weight:650}
+.ba-root .ba-line::-webkit-details-marker{display:none}
+.ba-root summary.ba-line{cursor:pointer}
+.ba-root summary.ba-line .ba-text::after{content:"";display:inline-block;vertical-align:3px;transform:rotate(45deg);width:5px;height:5px;margin-left:7px;border-right:1.4px solid var(--ba-muted);border-bottom:1.4px solid var(--ba-muted)}
+.ba-root details[open] .ba-text::after{transform:rotate(-135deg);vertical-align:0}
+.ba-root .ba-detail{margin:0 8px 9px 30px;padding:9px 10px;background:var(--ov-inset);border-radius:6px;color:var(--app-ptext);font:400 11.5px/1.55 var(--b3-font-mono);overflow-wrap:anywhere}
+.ba-root .ba-follow{position:absolute;right:12px;bottom:6px;height:28px;min-height:28px;font-size:12px}
+.ba-root :is(button,select,summary,.ba-list):focus-visible{outline:2px solid var(--hp4-accent);outline-offset:-2px}
+@media(hover:hover){.ba-root summary.ba-line:hover{background:var(--app-hover)}}
+@media(max-width:600px){
+  .ba-root.ba-dock{right:10px;bottom:max(10px,env(safe-area-inset-bottom));width:calc(100vw - 20px)}
+  .ba-root .ba-list{max-height:min(26dvh,210px)}
+  .ba-root .ba-control{height:32px;width:32px}
+  .ba-root .ba-line{grid-template-columns:14px minmax(66px,24%) minmax(0,1fr) max-content;gap:5px;padding:8px 3px}
+  .ba-root .ba-label{gap:5px}
+  .ba-root .ba-summary{max-width:37vw}
+}
+
+/* frontend-platform/src/styles/app-colors.css, App Design zinc surfaces.
+   Keep the app-kit raised control, card and panel aliases on the same scale. */
+:root { --app-alpha-gray: rgb(10 10 10 / 0.07) }
+:root[data-theme=dark],[data-theme=dark] {
+  --app-gray-50:#141518; --app-gray-100:#1b1c20; --app-gray-200:#232428;
+  --app-tbg:var(--app-gray-100); --app-sbg:var(--app-gray-50); --app-pbg:#232428;
+  --app-alpha-gray:rgb(255 255 255/.07); --hp4-bg:var(--app-tbg);
+  --hp4-surface:var(--app-sbg); --ov-panel:var(--app-sbg);
+  --app-alpha-black-05:color-mix(in srgb,#eeeef0 5%,transparent);
+  --app-alpha-black-10:color-mix(in srgb,#eeeef0 16%,transparent);
+}

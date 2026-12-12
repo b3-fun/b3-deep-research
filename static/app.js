@@ -99,7 +99,84 @@ const PROVIDER_LABELS = {
   wikipedia: "Wikipedia",
 };
 
+// Only pass fixed tool labels and aggregate counts to the activity dock.
+// Replayed SSE events and polling snapshots can contain the same stage.
+function startActivity(title, mode) {
+  const run = window.B3Activity?.start({ title, mode });
+  const seen = new Set();
+  let ended = false;
+  let partial = false;
+  return {
+    mode,
+    log(tool, label, tone = "info", detail = "") {
+      const key = tool + "/" + label;
+      if (ended || seen.has(key)) return;
+      seen.add(key);
+      if (tone === "warning") partial = true;
+      run?.log(tool, label, { tone, detail });
+    },
+    end(label, tone) {
+      if (ended) return;
+      ended = true;
+      run?.end(label, { tone: tone || (partial ? "warning" : "success") });
+    },
+  };
+}
+
+const stageActions = new Map([
+  ["planning", ["Inference", "Planning research"]],
+  ["discovery", ["Search", "Finding sources"]],
+  ["synthesis", ["Inference", "Writing the report"]],
+]);
+
+function reportProgress(activity, evt) {
+  const p = evt.payload || {};
+  const live = activity.mode === "live";
+  const log = activity.log;
+  if (evt.type === "stage" && live && stageActions.has(p.phase)) log(...stageActions.get(p.phase));
+  if (evt.type === "source") {
+    if (!live) return log("Library", "Loaded saved references", "success");
+    const name = Object.hasOwn(PROVIDER_LABELS, p.provider) ? PROVIDER_LABELS[p.provider] : "Search";
+    if (p.warning) log(name, "Some results unavailable", "warning");
+    else log(name, "Found source material", "success");
+  }
+  if (evt.type === "scrape" && live) {
+    if (p.phase === "started") log("Browsers", "Opening sources");
+    if (p.phase === "completed") {
+      if (p.method === "vision/scrape" || p.method === "routine/gather-sources + vision/scrape") {
+        log("Browsers", "Used direct page retrieval");
+      }
+      const count = Number.isInteger(p.scraped_count) && Number.isInteger(p.attempted)
+        ? p.scraped_count + " of " + p.attempted + " pages" : "";
+      log("Browsers", "Page retrieval finished", p.scraped_count < p.attempted ? "warning" : "success", count);
+    }
+  }
+  if (evt.type === "code_verify") {
+    if (p.phase === "sample_audit") log("References", "Checked citation numbers", "success");
+    if (!live) return;
+    if (p.phase === "generating_script") log("Python", "Preparing verification");
+    if (p.phase === "sandbox_ready") log("Sandbox", "Running Python checks");
+    if (p.phase === "fallback_local") log("Python", "Sandbox busy · checking locally", "warning");
+    if (p.phase === "failed" || p.error) log("Python", "Verification unavailable", "warning");
+    else if (p.phase === "executed") log("Python", p.fallback ? "Local check finished" : "Sandbox check finished", "success");
+    if (p.phase === "destroyed") log("Sandbox", "Released workspace", "success");
+  }
+  if (evt.type === "done") {
+    if (p.citation_stats?.invalid_indices?.length) log("References", "Some citations are missing", "warning");
+    else if (p.citation_stats?.unique_citations) log("References", "Citation numbers matched", "success");
+  }
+}
+
+function finishReport(activity, dossier) {
+  if (dossier.status === "completed") {
+    activity.end(dossier.telemetry?.sample_kind === "plan" ? "Research plan ready" : "Report ready");
+  } else if (dossier.status === "failed" || dossier.status === "canceled") {
+    activity.end(dossier.status === "failed" ? "Research failed" : "Research canceled", "error");
+  }
+}
+
 const STAGE_LABELS = {
+  stage: "Research",
   plan: "Plan",
   source: "Source",
   scrape: "Scrape",
@@ -335,7 +412,7 @@ function syncPrimaryCta(isDossierView) {
   }
 }
 
-async function openDossier(id, { attachStream = true } = {}) {
+async function openDossier(id, { attachStream = true, activity = null } = {}) {
   const reqToken = ++state.openSeq;
   closeStream();
   closeExportMenu();
@@ -345,6 +422,7 @@ async function openDossier(id, { attachStream = true } = {}) {
   try {
     const dossier = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
     if (reqToken !== state.openSeq || state.activeId !== id) {
+      activity?.end("Tracking paused", "warning");
       return;
     }
     state.activeDossier = dossier;
@@ -358,11 +436,20 @@ async function openDossier(id, { attachStream = true } = {}) {
     renderSidebarList();
     renderDossier();
 
-    if (attachStream && (dossier.status === "queued" || dossier.status === "running")) {
+    const running = dossier.status === "queued" || dossier.status === "running";
+    if (!activity && attachStream && running) {
+      activity = startActivity("Research brief", dossier.demo_mode ? "sample" : "live");
+    }
+    if (activity) {
+      for (const evt of dossier.events || []) reportProgress(activity, evt);
+      finishReport(activity, dossier);
+    }
+    if (attachStream && running) {
       const lastSeq = (dossier.events || []).reduce((m, e) => Math.max(m, e.seq || 0), 0);
-      attachSse(id, lastSeq, reqToken);
+      attachSse(id, lastSeq, reqToken, activity);
     }
   } catch (err) {
+    activity?.end("Could not load report", "error");
     if (reqToken !== state.openSeq) return;
     toast(`Could not load dossier: ${err.message}`);
   }
@@ -404,6 +491,8 @@ function stopPollFallback() {
 }
 
 function closeStream() {
+  state.reportActivity?.end("Tracking paused", "warning");
+  state.reportActivity = null;
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
@@ -433,9 +522,11 @@ function dossierSnapshotSignature(d) {
 
 function startPollFallback(id, reqToken) {
   if (state.pollTimer) return;
+  const activity = state.reportActivity;
+  activity?.log("Updates", "Checking progress by polling");
+  let failures = 0;
   state.pollTimer = setInterval(async () => {
     if (state.activeId !== id || state.openSeq !== reqToken) {
-      closeStream();
       return;
     }
     if (state.sseConnected && state.eventSource && state.eventSource.readyState === EventSource.OPEN) {
@@ -444,7 +535,10 @@ function startPollFallback(id, reqToken) {
     }
     try {
       const latest = await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`);
-      if (state.activeId !== id || state.openSeq !== reqToken) return;
+      if (state.activeId !== id || state.openSeq !== reqToken || state.reportActivity !== activity || state.sseConnected) return;
+      failures = 0;
+      for (const evt of latest.events || []) reportProgress(activity, evt);
+      finishReport(activity, latest);
       const changed = dossierSnapshotSignature(latest) !== dossierSnapshotSignature(state.activeDossier);
       state.activeDossier = latest;
       if (changed) {
@@ -461,13 +555,17 @@ function startPollFallback(id, reqToken) {
         }
       }
     } catch {
-      // ignore transient poll errors while retrying
+      if (state.reportActivity === activity && !state.sseConnected && ++failures >= 4) {
+        activity?.end("Updates unavailable", "warning");
+        closeStream();
+        toast("Reopen the report to check progress.");
+      }
     }
   }, 1800);
 }
 
-function attachSse(id, afterSeq = 0, reqToken = state.openSeq) {
-  closeStream();
+function attachSse(id, afterSeq, reqToken, activity) {
+  state.reportActivity = activity;
   const url = `./api/research/${encodeURIComponent(id)}/stream?after_seq=${afterSeq}`;
   const es = new EventSource(url);
   state.eventSource = es;
@@ -483,10 +581,10 @@ function attachSse(id, afterSeq = 0, reqToken = state.openSeq) {
     stopPollFallback();
   };
 
-  const eventTypes = ["plan", "source", "scrape", "code_verify", "section", "done", "error"];
+  const eventTypes = ["stage", "plan", "source", "scrape", "code_verify", "section", "done", "error"];
   for (const type of eventTypes) {
     es.addEventListener(type, (e) => {
-      if (state.activeId !== id || state.openSeq !== reqToken || !state.activeDossier) return;
+      if (state.eventSource !== es || state.activeId !== id || state.openSeq !== reqToken || !state.activeDossier || !e.data) return;
       state.sseConnected = true;
       if (state.sseGraceTimer) {
         clearTimeout(state.sseGraceTimer);
@@ -499,15 +597,13 @@ function attachSse(id, afterSeq = 0, reqToken = state.openSeq) {
       } catch {
         return;
       }
-      handleLiveEvent(evt);
+      reportProgress(activity, evt);
+      handleLiveEvent(evt, activity);
     });
   }
 
   es.onerror = () => {
-    if (state.activeId !== id || state.openSeq !== reqToken) {
-      closeStream();
-      return;
-    }
+    if (state.eventSource !== es || state.activeId !== id || state.openSeq !== reqToken) return;
     state.sseConnected = false;
     if (
       state.activeDossier &&
@@ -533,7 +629,7 @@ function attachSse(id, afterSeq = 0, reqToken = state.openSeq) {
   }, 3000);
 }
 
-function handleLiveEvent(evt) {
+function handleLiveEvent(evt, activity) {
   const d = state.activeDossier;
   if (!d) return;
   d.events = d.events || [];
@@ -574,12 +670,14 @@ function handleLiveEvent(evt) {
       d.report_markdown = existing ? `${existing}\n\n${p.markdown}` : p.markdown;
     }
   } else if (evt.type === "done") {
+    state.reportActivity = null;
     closeStream();
-    openDossier(d.id, { attachStream: false });
+    openDossier(d.id, { attachStream: false, activity });
     loadDossiers();
     toast("Report ready");
     return;
   } else if (evt.type === "error") {
+    activity.end("Research failed", "error");
     closeStream();
     d.status = "failed";
     d.error = p;
@@ -2118,6 +2216,7 @@ function appendInline(parent, text, onCitationClick) {
 function summarizeEvent(evt) {
   const p = evt.payload || {};
   switch (evt.type) {
+    case "stage": return stageActions.get(p.phase)?.[1] || "Research in progress";
     case "plan":
       return `Planned ${(p.sub_questions || []).length} sub-questions`;
     case "source":
@@ -2220,6 +2319,10 @@ async function startResearch(example = "") {
   const depth = depthEl ? depthEl.value : "deep";
   const verify_with_code = els.verifyToggle.checked;
 
+  const mode = example ? "sample" : state.config?.demo_mode ? "demo" : "live";
+  const activity = startActivity("Research brief", mode);
+  activity.log("Research", mode === "live" ? "Submitting question" : "Opening saved material");
+  const request = state.openSeq;
   els.btnStart.disabled = true;
   els.btnStartLabel.textContent = "Launching…";
   try {
@@ -2229,11 +2332,13 @@ async function startResearch(example = "") {
         ? { sample: true, topic, sources, depth: "deep", verify_with_code: true }
         : { topic, depth, sources, verify_with_code }),
     });
+    void loadDossiers();
+    if (request !== state.openSeq) return activity.end("Tracking paused", "warning");
     if (!example) els.topicInput.value = "";
     setActiveTab("report");
-    await loadDossiers();
-    await openDossier(created.id, { attachStream: true });
+    await openDossier(created.id, { attachStream: true, activity });
   } catch (err) {
+    activity.end("Could not start research", "error");
     toast(`Could not start research: ${err.message}`);
   } finally {
     els.btnStart.disabled = false;
@@ -2363,6 +2468,8 @@ if (els.followupForm && els.followupInput) {
     els.btnFollowupSend.disabled = true;
     els.followupInput.disabled = true;
     els.btnFollowupLabel.textContent = "Thinking…";
+    const activity = startActivity("Follow-up", d.demo_mode ? "sample" : "live");
+    activity.log(d.demo_mode ? "Library" : "Inference", d.demo_mode ? "Searching saved notes" : "Reading saved excerpts");
     try {
       const turn = await apiFetch(
         `./api/dossiers/${encodeURIComponent(d.id)}/followups`,
@@ -2371,7 +2478,8 @@ if (els.followupForm && els.followupInput) {
           body: JSON.stringify({ question }),
         }
       );
-      if (state.activeDossier?.id !== d.id) return;
+      activity.end("Answer ready", turn.citation_stats?.invalid_indices?.length ? "warning" : "success");
+      if (state.activeDossier !== d) return;
       d.followups = [...(d.followups || []), turn];
       renderCitationsFooter(d.sources || [], d);
       els.followupInput.value = "";
@@ -2379,18 +2487,22 @@ if (els.followupForm && els.followupInput) {
       const lastTurn = els.followupList.lastElementChild;
       if (lastTurn) lastTurn.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (err) {
+      activity.end("Follow-up failed", "error");
       toast(`Follow-up failed: ${err.message}`);
     } finally {
       els.btnFollowupSend.disabled = false;
       els.followupInput.disabled = false;
       els.btnFollowupLabel.textContent = "Ask";
-      els.followupInput.focus();
+      if (state.activeDossier === d) els.followupInput.focus();
     }
   });
 }
 
 els.btnRenderCard.addEventListener("click", async () => {
   if (!state.activeDossier) return;
+  const dossier = state.activeDossier;
+  const activity = startActivity("Briefing card", dossier.demo_mode ? "sample" : "live");
+  activity.log(dossier.demo_mode ? "Preview" : "Render", "Preparing briefing card");
   els.btnRenderCard.disabled = true;
   els.btnRenderLabel.textContent = "Rendering…";
   try {
@@ -2401,10 +2513,14 @@ els.btnRenderCard.addEventListener("click", async () => {
         body: JSON.stringify({ mode: "screenshot", theme: getRenderedTheme() }),
       }
     );
+    const ready = Boolean(rendered.artifact_url);
+    activity.end(ready ? "Card ready" : "Card unavailable", ready ? "success" : "warning");
+    if (state.activeDossier !== dossier) return;
     state.activeDossier.renders = [rendered, ...(state.activeDossier.renders || [])];
     renderBriefingStrip(state.activeDossier);
-    toast("Rendered executive briefing card");
+    toast(ready ? "Briefing card ready" : "No card available");
   } catch (err) {
+    activity.end("Card failed", "error");
     toast(`Render failed: ${err.message}`);
   } finally {
     els.btnRenderCard.disabled = false;

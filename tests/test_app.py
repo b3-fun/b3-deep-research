@@ -659,7 +659,10 @@ def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) ->
         with client.stream("GET", f"/api/research/{dossier_id}/stream") as sse:
             assert sse.status_code == 200
             body = "".join(sse.iter_text())
-        for expected_evt in ("event: plan", "event: source", "event: scrape", "event: code_verify", "event: section", "event: done"):
+        assert [e["payload"] for e in dossier["events"] if e["type"] == "stage"] == [
+            {"phase": "planning"}, {"phase": "discovery"}, {"phase": "synthesis"},
+        ]
+        for expected_evt in ("event: stage", "event: plan", "event: source", "event: scrape", "event: code_verify", "event: section", "event: done"):
             assert expected_evt in body
 
         # Verify SQLite FTS5 full-text search

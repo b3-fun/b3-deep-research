@@ -798,6 +798,7 @@ class ResearchOrchestrator:
         # ------------------------------------------------------------------
         # Stage 1: Strategic Research Plan via B3IQ Inference
         # ------------------------------------------------------------------
+        self._emit(dossier_id, "stage", {"phase": "planning"})
         plan = await self._stage_plan(
             dossier_id=dossier_id,
             topic=topic,
@@ -809,6 +810,7 @@ class ResearchOrchestrator:
         # ------------------------------------------------------------------
         # Stage 2: Parallel Multi-Source Discovery (Vision + Keyless Packs)
         # ------------------------------------------------------------------
+        self._emit(dossier_id, "stage", {"phase": "discovery"})
         gathered, connector_warnings = await self._stage_gather(
             dossier_id=dossier_id,
             topic=topic,
@@ -854,6 +856,7 @@ class ResearchOrchestrator:
         # ------------------------------------------------------------------
         # Stage 5: Grounded Report Synthesis & Citation Audit
         # ------------------------------------------------------------------
+        self._emit(dossier_id, "stage", {"phase": "synthesis"})
         report_md, summary, citation_stats, model_used = await self._stage_synthesize(
             dossier_id=dossier_id,
             topic=topic,

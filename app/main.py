@@ -727,6 +727,14 @@ def create_app(
             headers={"Cache-Control": "private, no-cache"},
         )
 
+    @app.get("/b3iq-activity.js", include_in_schema=False)
+    async def b3iq_activity_js() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "b3iq-activity.js",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
     @app.get("/app.js", include_in_schema=False)
     async def app_js() -> FileResponse:
         return FileResponse(
