@@ -5,10 +5,11 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
+from urllib.parse import urlsplit
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _TAG_RE = re.compile(r"<[^>]+>")
-_CITATION_RE = re.compile(r"\[(\d+)\]")
+_CITATION_RE = re.compile(r"\[([0-9]{1,9})\](?:\((?:[^()\n]|\([^()\n]*\))*\))?")
 _CHART_MARKERS_RE = re.compile(
     r"<!--CHART_SVG_START-->(.*?)<!--CHART_SVG_END-->", re.DOTALL | re.IGNORECASE
 )
@@ -251,8 +252,55 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+def source_material(source: dict[str, Any], depth: str, *, demo: bool = False) -> dict[str, str]:
+    """Use the same text boundaries for synthesis, readers and follow-ups."""
+    body = str(source.get("content_markdown") or source.get("snippet") or "").strip()
+    if demo:
+        kind = "Saved note"
+    elif not body:
+        kind = "Metadata only"
+    elif source.get("scrape_tier") == "pack":
+        kind = {"arxiv": "Abstract", "wikipedia": "Summary"}.get(source["provider"], "Listing")
+    elif source.get("scraped"):
+        kind = "Page extract"
+    elif source["provider"] == "hn":
+        kind = "HN listing"
+    else:
+        kind = "Search snippet"
+    return {"evidence_type": kind, "evidence_excerpt": body[:1400 if depth == "quick" else 2200]}
+
+
+def source_url(raw: str) -> str:
+    if not raw or any(ch.isspace() or ch in "<>\\" for ch in raw):
+        return ""
+    try:
+        url = urlsplit(raw)
+        if url.scheme in {"http", "https"} and url.hostname and url.username is None:
+            return raw
+    except ValueError:
+        pass
+    return ""
+
+
+def link_citations(markdown: str, sources: list[dict[str, Any]]) -> str:
+    """Bind numeric references to the stored corpus, never a model-generated link."""
+    urls = {int(s["citation_index"]): source_url(s["url"]) for s in sources}
+
+    def replace(match: re.Match[str]) -> str:
+        idx = int(match[1])
+        if idx not in urls:
+            return f"[{idx}] **(missing source)**"
+        return f"[{idx}](<{urls[idx]}>)" if urls[idx] else f"[{idx}]"
+
+    parts = _CODE_SPAN_SPLIT_RE.split(markdown)
+    for i in range(0, len(parts), 2):
+        parts[i] = _CITATION_RE.sub(replace, parts[i])
+    return "".join(parts)
+
+
 def audit_citations(report_markdown: str, source_count: int) -> dict[str, Any]:
-    matches = [int(m.group(1)) for m in _CITATION_RE.finditer(report_markdown or "")]
+    prose = _CODE_SPAN_SPLIT_RE.split(report_markdown or "")[::2]
+    matches = [int(m.group(1)) for block in prose for m in _CITATION_RE.finditer(block)]
     valid = [n for n in matches if 1 <= n <= source_count]
     invalid = sorted({n for n in matches if n < 1 or n > source_count})
     unique_valid = sorted(set(valid))

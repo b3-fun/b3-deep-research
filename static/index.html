@@ -27,12 +27,10 @@
     <aside class="sidebar" id="sidebar" aria-label="Saved research dossiers">
       <div class="sidebar-header">
         <div class="brand-lockup">
-          <span class="b3-brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 28 28" width="28" height="28" fill="none">
-              <g transform="translate(14 14) scale(0.072) translate(-160.41 -103.17)">
-                <path d="M231.076 91.958H237.162C243.305 91.958 247.826 91.4364 250.724 90.3931C253.738 89.3499 255.244 86.51 255.244 81.8734C255.244 76.5413 254.201 73.0638 252.115 71.441C250.028 69.7023 245.45 68.8329 238.379 68.8329H236.814L219.246 68.3113L204.287 68.8329C199.187 68.8329 195.303 69.7602 192.637 71.6149C190.087 73.3536 188.812 76.6572 188.812 81.5256V84.6553H156.124C156.124 70.7455 158.326 61.1245 162.731 55.7924C167.252 50.4603 174.265 47.3886 183.77 46.5772C193.391 45.6498 198.671 45.1282 203.076 45.0123C207.597 44.7805 213.393 44.6646 220.463 44.6646H225.158L250.376 45.1862C263.59 45.1862 273.153 47.4465 279.065 51.9672C285.093 56.372 288.106 64.9497 288.106 77.7004C288.106 81.4097 287.875 84.5394 287.411 87.0895C286.947 89.6397 285.904 92.1319 284.281 94.5661C282.774 96.8844 279.876 98.797 275.588 100.304C270.487 101.695 266.894 102.68 264.807 103.26C274.892 104.419 281.789 106.737 285.498 110.215C289.208 113.576 291.062 120.241 291.062 130.21C291.062 140.411 288.164 148.235 282.369 153.683C276.689 159.015 264.46 161.681 245.681 161.681H219.942L199.418 161.507C184.118 161.507 172.932 159.421 165.861 155.248C158.906 150.959 155.428 141.628 155.428 127.254L155.776 120.995H187.595C187.595 127.138 188.638 131.485 190.725 134.035C192.811 136.469 196.868 137.687 202.896 137.687L221.333 137.86H239.074L243.073 138.034C247.594 138.034 251.187 137.281 253.853 135.774C256.635 134.267 258.026 131.311 258.026 126.906C258.026 122.038 256.925 118.734 254.723 116.996C252.52 115.141 248.927 114.214 243.943 114.214L235.423 114.388H209.336V91.958H231.076Z" fill="#ffffff"/>
-                <path d="M29.7458 45.4004H125.369C138.707 45.4004 145.983 46.613 152.046 49.5579C161.4 54.4083 165.211 62.2037 165.211 76.9282C165.211 91.6527 160.014 99.7944 149.101 101.873C160.014 104.731 165.038 113.306 165.038 130.11C165.038 146.913 161.227 152.11 152.046 156.96C146.676 159.732 138.707 160.944 125.369 160.944H29.7458V45.4004ZM114.455 91.4794C121.211 91.4794 123.636 91.133 125.888 90.0936C128.66 88.5345 130.392 85.4164 130.392 81.4321C130.392 77.4478 128.14 73.2903 124.329 71.9045C122.077 71.2116 120.345 71.0384 113.589 71.0384H64.0453V91.4794H114.455ZM114.455 135.133C121.211 135.133 123.636 134.787 125.888 133.747C128.66 132.188 130.392 129.07 130.392 125.086C130.392 121.102 128.14 116.944 124.329 115.558C122.077 114.865 120.345 114.692 113.589 114.692H64.0453V135.133H114.455Z" fill="#ffffff"/>
-              </g>
+          <span class="b3-brand-mark b3-product" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 10V5H6v21h10 M10 10h6 M10 15h3 M21 13a5 5 0 1 0 .1 0M24.5 21.5 28 25" />
+              <path class="signal" stroke-width="2.45" d="M20 18h1" />
             </svg>
           </span>
           <span class="brand-name">Deep Research</span>
@@ -40,34 +38,34 @@
       </div>
 
       <div class="sidebar-cta">
-        <button type="button" class="b3-btn b3-btn-brand sidebar-new-btn" data-size="sm" id="btn-new-research" title="New dossier (N)">
+        <button type="button" class="b3-btn b3-btn-brand sidebar-new-btn" data-size="sm" id="btn-new-research" title="New report (N)">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
           </svg>
-          <span>New dossier</span>
+          <span>New report</span>
         </button>
       </div>
 
       <div class="sidebar-search">
-        <label for="dossier-search" class="visually-hidden">Search saved dossiers</label>
+        <label for="dossier-search" class="visually-hidden">Search saved reports</label>
         <input
           id="dossier-search"
           class="b3-input b3-sunken"
           data-size="sm"
           type="search"
-          placeholder="Search dossiers… (/)"
+          placeholder="Search reports… (/)"
           autocomplete="off"
           spellcheck="false"
         >
       </div>
 
       <div class="sidebar-meta">
-        <span class="b3-group-label">Dossiers</span>
+        <span class="b3-group-label">Reports</span>
         <span class="sidebar-count tabular-nums" id="dossier-count">0</span>
       </div>
 
       <nav class="dossier-list" id="dossier-list" aria-label="Dossier history">
-        <div class="empty-list">No dossiers yet.</div>
+        <div class="empty-list">No reports yet.</div>
       </nav>
     </aside>
 
@@ -83,7 +81,7 @@
               data-size="sm"
               data-icon
               id="btn-menu"
-              aria-label="Toggle dossier sidebar"
+              aria-label="Toggle report sidebar"
               aria-expanded="false"
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -122,21 +120,15 @@
       <main class="main-scroll" id="main-scroll">
         <!-- Composer Section -->
         <section class="composer-view" id="composer-view" aria-label="Research prompt composer">
-          <div class="composer-hero">
-            <span class="b3-label">Multi-source verified research</span>
-            <h1 class="b3-title composer-title">Investigate any technical topic with verified code and live citations.</h1>
-            <p class="hero-sub">
-              Queries Web, arXiv, Wikipedia, and Hacker News in parallel, captures primary pages, verifies quantitative claims in an isolated Python sandbox, and indexes dossiers in SQLite.
-            </p>
-          </div>
-
+          <h1 class="b3-title composer-title">What do you want to find out?</h1>
+          <p class="hero-sub">Choose sources and check the evidence behind each claim.</p>
           <form class="composer-panel b3-card" data-kind="tile" id="research-form">
-            <label for="topic-input" class="visually-hidden">Research topic or question</label>
+            <label for="topic-input" class="b3-heading">Research question</label>
             <textarea
               id="topic-input"
               class="b3-sunken"
               rows="3"
-              placeholder="Ask a technical, market, or scientific research question… (Enter to run)"
+              placeholder="e.g. When is SQLite a good fit at the edge?"
               required
               minlength="3"
               maxlength="600"
@@ -180,69 +172,55 @@
               </div>
 
               <div class="control-group">
-                <span class="b3-label">Sandbox verification</span>
+                <span class="b3-label">Checks</span>
                 <label class="switch-row">
                   <input type="checkbox" id="verify-code-toggle" checked>
-                  <span>Verify numbers in isolated Python</span>
+                  <span>Verify with Python</span>
                 </label>
               </div>
             </div>
 
             <div class="composer-actions">
-              <div class="starter-prompts" aria-label="Example topics">
-                <span class="b3-label">Try</span>
-                <button type="button" class="prompt-pill" data-prompt="Compare FlashAttention-2 and FlashAttention-3 memory hierarchy and FP8 throughput tradeoffs on modern GPUs.">
-                  FlashAttention-3 FP8
-                </button>
-                <button type="button" class="prompt-pill" data-prompt="Analyze SQLite WAL mode vs Litestream and Turso for durable edge agent state persistence.">
-                  SQLite WAL at edge
-                </button>
-                <button type="button" class="prompt-pill" data-prompt="Evaluate Firecracker microVMs vs gVisor for isolating untrusted LLM-generated Python code execution.">
-                  Firecracker vs gVisor
-                </button>
-              </div>
-
+              <span class="b3-label">Reports are shared on this workspace.</span>
               <button type="submit" class="b3-btn b3-btn-brand" id="btn-start-research">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M4.5 3.25 12.5 8l-8 4.75V3.25Z" fill="currentColor"/>
                 </svg>
-                <span id="btn-start-label">Run deep research</span>
+                <span id="btn-start-label">Research</span>
               </button>
             </div>
           </form>
-
-          <div class="b3-strip arch-strip">
-            <div class="arch-cell">
-              <span class="b3-label">Planning &amp; synthesis</span>
-              <strong>Grounded citations</strong>
-              <span>Every claim linked to primary sources</span>
-            </div>
-            <div class="arch-cell">
-              <span class="b3-label">Parallel scraping</span>
-              <strong>Primary-source capture</strong>
-              <span>Full-text extraction across top pages</span>
-            </div>
-            <div class="arch-cell">
-              <span class="b3-label">Multi-channel</span>
-              <strong>Web, arXiv, Wiki, HN</strong>
-              <span>Cross-checked technical evidence</span>
-            </div>
-            <div class="arch-cell">
-              <span class="b3-label">Code verification</span>
-              <strong>Isolated Python</strong>
-              <span>Ephemeral sandbox with egress denied</span>
-            </div>
+          <h2 class="b3-group-label sample-label">Open a sample report</h2>
+          <div class="starter-prompts">
+            <button type="button" class="prompt-pill b3-card" data-prompt="Compare FlashAttention-2 and FlashAttention-3 memory hierarchy and FP8 throughput tradeoffs on modern GPUs.">
+              <svg viewBox="0 0 50 46" width="46" height="42" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M5 9h14v8H5zM23 9h14v8H23zM14 21h14v8H14zM32 21h14v8H32z"/><path fill="var(--hp4-accent)" stroke="none" d="M32 21h14v8H32z"/></svg>
+              <span><strong>FlashAttention-3</strong>How Hopper overlaps work</span>
+              <span aria-hidden="true">→</span>
+            </button>
+            <button type="button" class="prompt-pill b3-card" data-prompt="Analyze SQLite WAL mode vs Litestream and Turso for durable edge agent state persistence.">
+              <svg viewBox="0 0 50 46" width="46" height="42" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l17-9 17 9-17 9zM4 26l17 9 17-9M4 32l17 9 17-9"/><path fill="var(--hp4-accent)" stroke="none" d="M4 14l17-9 17 9-17 9z"/></svg>
+              <span><strong>SQLite at the edge</strong>Local writes and recovery</span>
+              <span aria-hidden="true">→</span>
+            </button>
+            <button type="button" class="prompt-pill b3-card" data-prompt="Evaluate Firecracker microVMs vs gVisor for isolating untrusted LLM-generated Python code execution.">
+              <svg viewBox="0 0 50 46" width="46" height="42" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M6 6h34v32H6zM11 11h24v22H11zM16 16h14v12H16z"/><path fill="var(--hp4-accent)" stroke="none" d="M16 16h14v12H16z"/></svg>
+              <span><strong>Firecracker vs gVisor</strong>Two ways to isolate Python</span>
+              <span aria-hidden="true">→</span>
+            </button>
           </div>
-        </section>
+
+          </section>
 
         <!-- Dossier View -->
         <section class="dossier-view" id="dossier-view" hidden aria-label="Active research dossier">
           <div class="dossier-header">
             <div class="dossier-head-copy">
-              <h1 class="b3-title" id="dossier-title">Loading dossier…</h1>
+              <h1 class="b3-title" id="dossier-title">Loading report…</h1>
+              <span class="b3-pill" data-tone="warning" id="demo-label" hidden>Sample report</span>
               <p class="dossier-topic" id="dossier-topic" hidden></p>
             </div>
             <div class="dossier-actions">
+              <button type="button" class="b3-btn b3-btn-raised" data-size="sm" id="reuse-topic">Edit question</button>
               <button type="button" class="b3-btn b3-btn-raised" data-size="sm" id="btn-render-card">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.35"/>
@@ -331,28 +309,8 @@
             </div>
           </div>
 
-          <!-- Unified B3IQ Figure Strip (ONE white raised card + 1px hairline dividers) -->
-          <div class="b3-strip metrics-strip" id="metrics-strip">
-            <div class="metric-tile">
-              <span class="b3-label">Sources</span>
-              <span class="b3-kpi" id="metric-sources">0</span>
-            </div>
-            <div class="metric-tile">
-              <span class="b3-label">Cited</span>
-              <span class="b3-kpi" id="metric-coverage">0%</span>
-            </div>
-            <div class="metric-tile">
-              <span class="b3-label">Sandbox</span>
-              <span class="b3-kpi" id="metric-sandbox">—</span>
-            </div>
-            <div class="metric-tile">
-              <span class="b3-label">Elapsed</span>
-              <span class="b3-kpi" id="metric-elapsed">—</span>
-            </div>
-          </div>
-
           <!-- B3IQ Segmented Tabs (32px) -->
-          <div class="b3-tabs tabs-bar" role="tablist" aria-label="Dossier views">
+          <div class="b3-tabs tabs-bar" role="tablist" aria-label="Report views">
             <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="report">
               Report
             </button>
@@ -370,11 +328,24 @@
           <!-- Tab: Report -->
           <div class="tab-panel" id="panel-report" role="tabpanel">
             <div class="render-strip b3-card" data-kind="box" id="render-strip" hidden></div>
-            <nav class="report-toc b3-card" id="report-toc" hidden aria-label="Report contents">
-              <span class="b3-label toc-label">Contents</span>
-              <ol class="toc-list" id="report-toc-list"></ol>
-            </nav>
-            <article class="report-prose b3-card" id="report-prose"></article>
+            <div class="reading-grid">
+              <article class="report-prose b3-card" id="report-prose"></article>
+              <aside class="evidence-rail">
+                <dialog class="source-reader b3-card" id="source-reader" aria-labelledby="source-label">
+                  <div class="reader-head"><h2 id="source-label" class="b3-heading"></h2>
+                    <button class="b3-btn b3-btn-quiet" id="return-to-claim" type="button" data-size="sm">Back to claim</button>
+                  </div>
+                  <a id="source-title" target="_blank" rel="noopener noreferrer"></a>
+                  <p id="source-meta" class="b3-label"></p>
+                  <p id="source-excerpt" tabindex="0"></p>
+                  <button type="button" id="copy-source" class="b3-btn b3-btn-raised" data-size="sm">Copy with source</button>
+                </dialog>
+                <nav class="report-toc b3-card" id="report-toc" hidden aria-label="Report contents">
+                  <span class="b3-label toc-label">In this report</span>
+                  <ol class="toc-list" id="report-toc-list"></ol>
+                </nav>
+              </aside>
+            </div>
             <section class="citations-footer b3-card" data-kind="box" id="citations-footer" hidden>
               <div class="b3-panel-head">
                 <span class="panel-title">References</span>
@@ -393,12 +364,12 @@
               </div>
               <div class="followup-list" id="followup-list"></div>
               <form class="followup-form" id="followup-form">
-                <label for="followup-input" class="visually-hidden">Ask a follow-up question about this dossier</label>
+                <label for="followup-input" class="visually-hidden">Ask a follow-up question about this report</label>
                 <input
                   id="followup-input"
                   class="b3-input b3-sunken followup-input"
                   type="text"
-                  placeholder="Ask a follow-up grounded in this dossier…"
+                  placeholder="Ask a follow-up about this report…"
                   minlength="2"
                   maxlength="1200"
                   autocomplete="off"
@@ -432,6 +403,26 @@
               <div class="timeline-feed" id="timeline-feed"></div>
             </div>
           </div>
+          <!-- Unified B3IQ Figure Strip (ONE white raised card + 1px hairline dividers) -->
+          <div class="b3-strip metrics-strip" id="metrics-strip">
+            <div class="metric-tile">
+              <span class="b3-label">Sources</span>
+              <span class="b3-kpi" id="metric-sources">0</span>
+            </div>
+            <div class="metric-tile">
+              <span class="b3-label">Cited</span>
+              <span class="b3-kpi" id="metric-coverage">0%</span>
+            </div>
+            <div class="metric-tile">
+              <span class="b3-label">Sandbox</span>
+              <span class="b3-kpi" id="metric-sandbox">—</span>
+            </div>
+            <div class="metric-tile">
+              <span class="b3-label">Elapsed</span>
+              <span class="b3-kpi" id="metric-elapsed">—</span>
+            </div>
+          </div>
+
         </section>
       </main>
     </div>

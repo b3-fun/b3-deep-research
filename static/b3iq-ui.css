@@ -4,7 +4,7 @@
      - Unified control heights: 32px (topbar/toolbar) & 36px (hero action bar)
      - Concentric border radii: 12px card -> 8px panel/control -> 5px inner tab
      - Unboxed inline live status (.b3-status-inline) + 1px divider (.b3-vdiv)
-     - Zero transition: all, scale(0.96) press feedback, tabular-nums on KPIs
+     - Zero transition: all, scale(0.98) press feedback, tabular-nums on KPIs
    ============================================================================ */
 
 /* Self-hosted Manrope (omitting '<' and '>' U+003C/U+003E just like B3IQ's "Manrope App") */
@@ -122,10 +122,10 @@
   /* ── Typography & Motion ────────────────────────────────────────────────── */
   --b3-font-sans: "Manrope App", -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --b3-font-mono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
-  --app-title: 26px;
+  --app-title: 30px;
   --app-title-track: -0.028em;
   --app-heading: 16px;
-  --app-kpi: 26px;
+  --app-kpi: 28px;
   --app-control-radius: 8px;
   --b3-ctrl-h-xs: 28px;
   --b3-ctrl-h-sm: 32px;
@@ -333,12 +333,12 @@ input[type="radio"] {
 }
 .b3-group-label {
   font-family: var(--b3-font-sans);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 16px;
   letter-spacing: 0.01em;
   text-transform: none;
-  color: var(--app-ttext);
+  color: var(--app-stext);
 }
 .b3-kpi {
   margin: 0;
@@ -459,7 +459,7 @@ input[type="radio"] {
   background: transparent;
   color: var(--app-stext);
   font-family: var(--b3-font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -493,7 +493,7 @@ input[type="radio"] {
   border: 0;
   border-radius: var(--b3-ctrl-radius);
   font-family: var(--b3-font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1;
   letter-spacing: -0.01em;
@@ -507,12 +507,12 @@ input[type="radio"] {
     color var(--hp4-duration-hover) ease;
 }
 .b3-btn > svg { width: 14px; height: 14px; flex-shrink: 0; }
-.b3-btn:active:not(:disabled) { transform: scale(0.96); }
+.b3-btn:active:not(:disabled) { transform: scale(0.98); }
 .b3-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .b3-btn:focus-visible { outline: 2px solid var(--hp4-accent); outline-offset: 2px; }
 
 .b3-btn[data-size="xs"] { height: var(--b3-ctrl-h-xs); min-height: var(--b3-ctrl-h-xs); padding: 0 9px; font-size: 12px; border-radius: 6px; }
-.b3-btn[data-size="sm"] { height: var(--b3-ctrl-h-sm); min-height: var(--b3-ctrl-h-sm); padding: 0 11px; font-size: 12.5px; border-radius: var(--b3-ctrl-radius); }
+.b3-btn[data-size="sm"] { height: var(--b3-ctrl-h-sm); min-height: var(--b3-ctrl-h-sm); padding: 0 11px; font-size: 13px; border-radius: var(--b3-ctrl-radius); }
 .b3-btn[data-icon] { padding: 0; width: var(--b3-ctrl-h); min-width: var(--b3-ctrl-h); }
 .b3-btn[data-icon][data-size="sm"] { width: var(--b3-ctrl-h-sm); min-width: var(--b3-ctrl-h-sm); }
 .b3-btn[data-icon][data-size="xs"] { width: var(--b3-ctrl-h-xs); min-width: var(--b3-ctrl-h-xs); }
@@ -527,7 +527,7 @@ input[type="radio"] {
   border-radius: 999px;
   background: var(--app-alpha-black-05);
   color: var(--app-stext);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -557,7 +557,7 @@ input[type="radio"] {
   height: var(--b3-ctrl-h-sm);
   padding: 0 2px;
   font-family: var(--b3-font-sans);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1;
   color: var(--app-stext);
@@ -620,7 +620,7 @@ input[type="radio"] {
   background: transparent;
   color: var(--app-ptext);
   font-family: var(--b3-font-sans);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -651,11 +651,11 @@ input[type="radio"] {
   .b3-btn-brand:hover:not(:disabled) { background: var(--hp4-brand-500); }
 }
 
-/* Secondary: white raised with outside hairline ring + elevation-xs */
+/* Secondary: white raised with outside hairline ring + small shadow */
 .b3-btn-raised {
   background: var(--app-raised-bg);
   color: var(--app-ptext);
-  box-shadow: 0 0 0 1px var(--app-sborder), var(--hp4-elevation-xs);
+  box-shadow: 0 0 0 1px var(--app-sborder), var(--hp4-elevation-sm);
 }
 @media (hover: hover) and (pointer: fine) {
   .b3-btn-raised:hover:not(:disabled) { background: var(--app-sbg); }
@@ -719,7 +719,7 @@ input[type="radio"] {
   background: transparent;
   color: var(--app-stext);
   font-family: var(--b3-font-sans);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -829,13 +829,13 @@ input[type="radio"] {
 .b3-select {
   height: var(--b3-ctrl-h);
   border-radius: var(--b3-ctrl-radius);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
 }
 .b3-input[data-size="sm"],
 .b3-select[data-size="sm"] {
   height: var(--b3-ctrl-h-sm);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .b3-sunken {
   background: var(--app-alpha-gray);
@@ -907,23 +907,36 @@ input[type="radio"] {
   }
 }
 
-/* ── Shared Official B3 Brand Mark ────────────────────────────────────────── */
-.b3-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: var(--hp4-brand-600);
-  color: #ffffff;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px rgb(12 62 255 / 0.25);
-  flex-shrink: 0;
+/* A stable product silhouette and a single accent, including on dark surfaces. */
+.b3-brand-mark.b3-product {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--app-ptext);
+  background: var(--app-sbg);
+  box-shadow: var(--app-raised);
 }
+.b3-product > svg { width: 24px; height: 24px; }
+.b3-product .signal { stroke: var(--hp4-accent); }
 
+@media (max-width: 640px) {
+  :root { --app-title: 26px; }
+  .b3-btn-brand:not([data-size]) { min-height: 44px; }
+  .b3-input:not([data-size]), .b3-select:not([data-size]) { font-size: 16px; }
+}
+:where(button, a, summary, [tabindex], input, textarea, select):focus-visible {
+  outline: 2px solid var(--hp4-accent);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
+  .b3-btn:active:not(:disabled) { transform: none; }
 }

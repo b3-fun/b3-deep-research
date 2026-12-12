@@ -297,6 +297,11 @@ async function loadConfig() {
   try {
     const cfg = await apiFetch("./api/config");
     state.config = cfg;
+    if (cfg.demo_mode) {
+      document.querySelector(".hero-sub").textContent =
+        "Try a saved example with sources. Other questions open a research plan.";
+      els.verifyToggle.nextElementSibling.textContent = "Check citation numbers";
+    }
     state.offline = false;
     syncConnectionStatus();
   } catch {
@@ -343,6 +348,7 @@ async function openDossier(id, { attachStream = true } = {}) {
       return;
     }
     state.activeDossier = dossier;
+    safeStorageSet("b3dr-last", id);
     els.composerView.hidden = true;
     els.dossierView.hidden = false;
     syncPrimaryCta(true);
@@ -363,10 +369,12 @@ async function openDossier(id, { attachStream = true } = {}) {
 }
 
 function showComposer() {
+  returnToClaim(false);
   state.openSeq++;
   closeStream();
   closeExportMenu();
   state.activeId = null;
+  safeStorageSet("b3dr-last", "");
   state.activeDossier = null;
   els.dossierView.hidden = true;
   els.composerView.hidden = false;
@@ -449,7 +457,7 @@ function startPollFallback(id, reqToken) {
         closeStream();
         void loadDossiers();
         if (latest.status === "completed") {
-          toast("Research dossier completed");
+          toast("Report ready");
         }
       }
     } catch {
@@ -569,7 +577,7 @@ function handleLiveEvent(evt) {
     closeStream();
     openDossier(d.id, { attachStream: false });
     loadDossiers();
-    toast("Research dossier completed");
+    toast("Report ready");
     return;
   } else if (evt.type === "error") {
     closeStream();
@@ -603,8 +611,8 @@ function renderSidebarList() {
     const empty = document.createElement("div");
     empty.className = "empty-list";
     empty.textContent = state.searchQuery
-      ? `No dossiers match "${state.searchQuery}".`
-      : "No dossiers yet.";
+      ? `No reports match "${state.searchQuery}".`
+      : "No reports yet.";
     els.dossierList.appendChild(empty);
     return;
   }
@@ -703,13 +711,20 @@ function renderDossier() {
   els.topbarTitle.textContent = reportDate || "Dossier";
 
   const fullTitle = d.title || d.topic || "Research dossier";
-  els.dossierTitle.textContent = fullTitle;
+  els.dossierTitle.textContent = fullTitle.replace(/^Technical Dossier: /, "");
+  const demoLabel = document.getElementById("demo-label");
+  demoLabel.hidden = !d.demo_mode;
+  demoLabel.textContent = d.telemetry?.sample_kind === "plan"
+    ? "Research plan"
+    : d.demo_mode && d.status === "completed" && !d.telemetry?.sample_kind
+      ? "Legacy demo · simulated figures"
+      : "Sample report";
 
   const elapsedMs = d.telemetry && d.telemetry.elapsed_ms;
   const elapsedSec = elapsedMs ? (elapsedMs / 1000).toFixed(1) : "";
   const depthLabel = (d.depth || "deep") === "quick" ? "Quick" : "Deep";
   const st = dossierStatusMeta(d.status);
-  const demoSuffix = d.demo_mode ? " · Demo" : "";
+
 
   // Clean 1-line subtitle: concise thesis sentence OR "Deep · Completed in 30.1s"
   const distinctSub = pickDistinctSubtitle(fullTitle, d.topic, d.angle);
@@ -717,11 +732,11 @@ function renderDossier() {
   if (d.status === "completed") {
     subtitleText = distinctSub
       ? trimLabel(distinctSub, 120)
-      : `${depthLabel} · Completed${elapsedSec ? ` in ${elapsedSec}s` : ""}${demoSuffix}`;
+      : `${depthLabel} · Completed${elapsedSec ? ` in ${elapsedSec}s` : ""}`;
   } else {
-    subtitleText = `${depthLabel} · ${st.label}${demoSuffix}`;
+    subtitleText = `${depthLabel} · ${st.label}`;
   }
-  els.dossierTopic.hidden = !subtitleText;
+  els.dossierTopic.hidden = !subtitleText || (d.demo_mode && d.status === "completed");
   els.dossierTopic.textContent = subtitleText;
 
   // Export links (strictly relative)
@@ -762,21 +777,27 @@ function renderDossier() {
   const sources = d.sources || [];
   const stats = d.citation_stats || {};
   const verifs = d.verifications || [];
-  const coverage = Math.round((stats.coverage_ratio || 0) * 100);
+  const coverage = Math.round((stats.coverage_ratio ?? (stats.unique_citations || 0) / Math.max(1, sources.length)) * 100);
   els.metricSources.textContent = String(sources.length);
   els.metricCoverage.textContent = sources.length ? `${coverage}%` : "—";
-  if (verifs.length) {
+  const sample = d.demo_mode && d.telemetry?.sample_kind;
+  els.metricSandbox.previousElementSibling.textContent = sample ? "Citations" : "Sandbox";
+  if (sample) {
+    els.metricSandbox.textContent = verifs.length ? "Checked" : sources.length ? "Off" : "—";
+  } else if (verifs.length) {
     els.metricSandbox.textContent = verifs[0].error
       ? "Failed"
       : String(verifs[0].sandbox_id || "").startsWith("local-")
         ? "Local"
-        : "Verified";
+        : "Ran";
   } else {
     els.metricSandbox.textContent = d.verify_with_code
       ? (d.status === "running" || d.status === "queued" ? "Pending" : "Skipped")
       : "Off";
   }
-  els.metricElapsed.textContent = elapsedSec
+  els.metricElapsed.textContent = sample && elapsedMs < 100
+    ? (elapsedMs ? `${elapsedMs} ms` : "<1 ms")
+    : elapsedSec
     ? `${elapsedSec} s`
     : (d.status === "running" || d.status === "queued" ? "Live…" : "—");
 
@@ -1084,7 +1105,7 @@ function buildClientEvidenceChart(dossier) {
   };
 
   svg.appendChild(mkText(0, 14, heading, { size: 13, weight: 600, fill: "var(--app-ptext)" }));
-  const subText = `${sources.length} primary sources · ${domainCounts.size || 1} ${domainCounts.size === 1 ? "domain" : "domains"} · ${totalChars.toLocaleString()} chars`;
+  const subText = `${sources.length} sources · ${domainCounts.size || 1} ${domainCounts.size === 1 ? "domain" : "domains"} · ${totalChars.toLocaleString()} chars`;
   svg.appendChild(mkText(0, 29, subText, { size: 11.5, weight: 400, fill: "var(--app-stext)" }));
 
   const hasUniqueLeader = bars.length >= 2 && bars[0].value > bars[1].value;
@@ -1200,7 +1221,9 @@ function renderInlineChart(d) {
 
   if (v && !v.error) {
     const durText = v.duration_ms ? ` · ${Math.round(v.duration_ms).toLocaleString("en-US")} ms` : "";
-    head.appendChild(makePill(`Sandbox verified${durText}`, { tone: "success", icon: "check" }));
+    const label = v.sandbox_id === "local-sample-citations" ? "Citation numbers checked"
+      : v.sandbox_id === "local-fallback" ? "Local corpus audit" : `Code ran${durText}`;
+    head.appendChild(makePill(label, { tone: "success", icon: "check" }));
   }
 
   // Row 2: sleek 6px proportional neutral zinc horizontal breakdown bar
@@ -1298,6 +1321,7 @@ function stripLeadingH1(md) {
 }
 
 function renderReportProse(d) {
+  returnToClaim(false);
   els.reportProse.replaceChildren();
   if (els.reportToc) {
     els.reportToc.hidden = true;
@@ -1307,17 +1331,35 @@ function renderReportProse(d) {
     const p = document.createElement("p");
     p.textContent =
       d.status === "running" || d.status === "queued"
-        ? "Research pipeline is gathering primary sources and synthesizing grounded evidence…"
+        ? (d.demo_mode ? "Opening sample…" : "Research pipeline is gathering sources…")
         : d.status === "failed"
           ? "Report could not be generated because an upstream call failed. See error details above or inspect the Trace tab."
           : "No report text recorded.";
     els.reportProse.appendChild(p);
     return;
   }
-  const cleanedMd = normalizeCitationSpacing(stripLeadingH1(d.report_markdown));
+  let cleanedMd = normalizeCitationSpacing(stripLeadingH1(d.report_markdown));
+  // The demo warning stays visible at the title. Keep the actual document
+  // untouched for exports and leave any other caveats in the report.
+  if (d.demo_mode) cleanedMd = cleanedMd.replace(/\*\(DEMO_MODE=1 offline preview [^\n]*?research\.\)\*\s*/, "");
+  if (d.status === "completed" && !d.demo_mode) {
+    appendCitationWarning(els.reportProse, d.citation_stats);
+  }
   const headings = [];
-  const frag = renderMarkdownToDom(cleanedMd, (idx) => jumpToCitation(idx), headings);
+  const frag = renderMarkdownToDom(cleanedMd, inspectCitation, headings);
   els.reportProse.appendChild(frag);
+  if (d.telemetry?.sample_kind === "plan") {
+    const revise = document.createElement("button");
+    revise.type = "button";
+    revise.className = "b3-btn b3-btn-raised";
+    revise.textContent = "Edit question or choose an example";
+    revise.addEventListener("click", () => {
+      els.topicInput.value = d.topic;
+      showComposer();
+      els.topicInput.select();
+    });
+    els.reportProse.appendChild(revise);
+  }
   if (els.reportToc && headings.length >= 2) {
     for (const h of headings) {
       const li = document.createElement("li");
@@ -1338,6 +1380,16 @@ function renderReportProse(d) {
   }
 }
 
+function appendCitationWarning(container, stats) {
+  if (!stats || (!stats.invalid_indices?.length && stats.unique_citations)) return;
+  const msg = document.createElement("div");
+  msg.className = "citation-warning";
+  msg.textContent = stats.invalid_indices?.length
+    ? "Missing references " + stats.invalid_indices.map(n => "[" + n + "]").join(" ") + ". Check the marked claims."
+    : "No inline citations match the saved sources.";
+  container.appendChild(msg);
+}
+
 function makeCitationRow(s) {
   const li = document.createElement("li");
   li.className = "citation-row";
@@ -1350,7 +1402,7 @@ function makeCitationRow(s) {
   const prov = makePill(providerLabel(s.provider), { tone: "quiet" });
 
   const link = document.createElement("a");
-  link.href = safeUrl(s.url);
+  if (canLinkToSources()) link.href = safeUrl(s.url);
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.textContent = s.title || s.url;
@@ -1370,9 +1422,10 @@ function renderCitationsFooter(sources, dossier = state.activeDossier) {
   if (els.citationsUncitedWrap) els.citationsUncitedWrap.hidden = true;
 
   const citedRaw = dossier?.citation_stats?.cited_indices;
-  const citedSet = Array.isArray(citedRaw) && citedRaw.length
-    ? new Set(citedRaw.map((n) => Number(n)))
-    : null;
+  const citedSet = Array.isArray(citedRaw) ? new Set(citedRaw.map(Number)) : null;
+  for (const turn of dossier?.followups || []) {
+    for (const idx of turn.citation_stats?.cited_indices || []) citedSet?.add(Number(idx));
+  }
 
   const primarySources = citedSet
     ? sources.filter((s) => citedSet.has(Number(s.citation_index)))
@@ -1381,8 +1434,8 @@ function renderCitationsFooter(sources, dossier = state.activeDossier) {
     ? sources.filter((s) => !citedSet.has(Number(s.citation_index)))
     : [];
 
-  const shown = primarySources.length ? primarySources : sources;
-  const hiddenRest = primarySources.length ? uncitedSources : [];
+  const shown = primarySources;
+  const hiddenRest = uncitedSources;
 
   els.citationsCount.textContent = hiddenRest.length
     ? `${shown.length} cited · ${sources.length} total`
@@ -1406,15 +1459,16 @@ function renderCitationsFooter(sources, dossier = state.activeDossier) {
 function renderFollowups(d) {
   if (!els.followupSection || !els.followupList) return;
   const hasReport = Boolean(d && String(d.report_markdown || "").trim());
-  if (!hasReport) {
+  if (!hasReport || d.telemetry?.sample_kind === "plan") {
     els.followupSection.hidden = true;
     return;
   }
   els.followupSection.hidden = false;
+  els.followupInput.placeholder = d.demo_mode ? "Search saved notes…" : "Ask a follow-up about this report…";
   const turns = Array.isArray(d.followups) ? d.followups : [];
   els.followupCount.textContent = turns.length
     ? `${turns.length} ${turns.length === 1 ? "answer" : "answers"}`
-    : "Ask about this report";
+    : d.demo_mode ? "Saved notes only" : "Ask about this report";
   els.followupList.replaceChildren();
   for (const turn of turns) {
     const item = document.createElement("div");
@@ -1424,9 +1478,9 @@ function renderFollowups(d) {
     qEl.textContent = turn.question || "";
     const aEl = document.createElement("div");
     aEl.className = "followup-a";
+    if (!d.demo_mode) appendCitationWarning(aEl, turn.citation_stats);
     aEl.appendChild(
-      renderMarkdownToDom(normalizeCitationSpacing(turn.answer_markdown || ""), (idx) =>
-        jumpToCitation(idx)
+      renderMarkdownToDom(normalizeCitationSpacing(turn.answer_markdown || ""), inspectCitation
       )
     );
     item.append(qEl, aEl);
@@ -1434,20 +1488,67 @@ function renderFollowups(d) {
   }
 }
 
-function jumpToCitation(idx) {
-  const row = document.getElementById(`citation-${idx}`);
-  if (!row) return;
-  if (els.citationsUncitedList && els.citationsUncitedList.contains(row) && els.citationsUncitedList.hidden) {
-    els.citationsUncitedList.hidden = false;
-    if (els.btnToggleUncited) {
-      els.btnToggleUncited.setAttribute("aria-expanded", "true");
-      const count = els.citationsUncitedList.children.length;
-      els.btnToggleUncited.textContent = `Hide ${count} not cited`;
-    }
+const reader = document.getElementById("source-reader");
+let citationTrigger;
+function returnToClaim(restoreFocus = true) {
+  if (!reader.open) return;
+  reader.close();
+  citationTrigger?.removeAttribute("aria-expanded");
+  if (restoreFocus && citationTrigger?.isConnected) {
+    citationTrigger.focus({ preventScroll: true });
+    citationTrigger.scrollIntoView({ block: "nearest" });
   }
-  row.scrollIntoView({ behavior: "smooth", block: "center" });
-  row.classList.add("highlight");
-  setTimeout(() => row.classList.remove("highlight"), 1800);
+  citationTrigger = null;
+}
+document.getElementById("return-to-claim").addEventListener("click", () => returnToClaim());
+document.addEventListener("keydown", event => {
+  if (reader.open && event.key === "Escape") {
+    event.preventDefault();
+    returnToClaim();
+  }
+});
+function inspectCitation(idx, trigger) {
+  const source = state.activeDossier?.sources?.find(s => Number(s.citation_index) === idx);
+  returnToClaim(false);
+  if (!source) {
+    toast(`Source [${idx}] is unavailable.`);
+    return;
+  }
+  citationTrigger = trigger;
+  trigger.setAttribute("aria-expanded", "true");
+  document.getElementById("source-label").textContent = `[${idx}] ${providerLabel(source.provider)}`;
+  const link = document.getElementById("source-title");
+  link.textContent = source.title || source.url;
+  const href = source.url && safeUrl(source.url);
+  if (canLinkToSources() && href && href !== "#") link.href = href;
+  else link.removeAttribute("href");
+  const excerpt = document.getElementById("source-excerpt");
+  const material = source.evidence_excerpt ?? source.content_markdown ?? source.snippet;
+  const titleLine = material?.match(/^#\s+([^\n]+)\n+/);
+  const passage = titleLine && titleLine[1] === source.title ? material.slice(titleLine[0].length) : material;
+  excerpt.textContent = passage || "Only the title and URL are available.";
+  excerpt.scrollTop = 0;
+  document.getElementById("source-meta").textContent = [
+    source.evidence_type, extractDomain(href), source.published_at,
+  ].filter(Boolean).join(" · ");
+  const copyButton = document.getElementById("copy-source");
+  copyButton.hidden = !material || !link.hasAttribute("href");
+  copyButton.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        [source.title, source.url, source.evidence_type, "", material].join("\n")
+      );
+      toast("Copied with source");
+    } catch {
+      toast("Could not access the clipboard");
+    }
+  };
+  // Follow-ups are outside the two-column reading area.
+  if (matchMedia("(max-width: 1120px)").matches || !trigger.closest("#report-prose")) reader.showModal();
+  else reader.show();
+  reader.scrollTop = 0;
+  reader.parentElement.scrollTop = 0;
+  document.getElementById("return-to-claim").focus({ preventScroll: true });
 }
 
 function captureOpenDetails(container) {
@@ -1499,7 +1600,7 @@ function renderTimeline(events) {
     seq.textContent = `#${String(evt.seq).padStart(2, "0")}`;
     const tp = document.createElement("span");
     tp.className = "event-type";
-    tp.textContent = STAGE_LABELS[evt.type] || evt.type;
+    tp.textContent = evt.payload?.phase === "sample_audit" ? "Citation check" : STAGE_LABELS[evt.type] || evt.type;
     left.append(seq, tp);
 
     const ts = document.createElement("span");
@@ -1534,11 +1635,14 @@ function renderVerification(verifs, dossier = state.activeDossier) {
   if (!verifs.length) {
     const well = document.createElement("div");
     well.className = "b3-well";
-    well.textContent = "No Python sandbox verification recorded for this dossier.";
+    well.textContent = dossier?.demo_mode
+      ? (dossier.sources?.length ? "Citation checks were off." : "No references to check.")
+      : "No Python sandbox verification recorded for this dossier.";
     els.verifyContent.appendChild(well);
     return;
   }
   verifs.forEach((v, idx) => {
+    const sampleAudit = v.sandbox_id === "local-sample-citations";
     const isLocalFallback = String(v.sandbox_id || "").startsWith("local-");
     const box = document.createElement("div");
     box.className = "b3-card verify-box";
@@ -1549,14 +1653,14 @@ function renderVerification(verifs, dossier = state.activeDossier) {
 
     const title = document.createElement("span");
     title.className = "panel-title";
-    title.textContent = isLocalFallback
-      ? "Deterministic corpus verification (local fallback)"
-      : "Isolated Python verification";
+    title.textContent = sampleAudit ? "Citation numbers" : isLocalFallback
+      ? "Local corpus audit"
+      : "Python sandbox";
 
     const statusPill = v.error
       ? makePill("Execution failed", { tone: "error", icon: "alert" })
       : makePill(
-          `${isLocalFallback ? "Verified (local)" : "Verified"} · ${Math.round(v.duration_ms || 0)} ms`,
+          sampleAudit ? "Checked locally" : `Ran · ${Math.round(v.duration_ms || 0)} ms`,
           { tone: "success", icon: "check" }
         );
 
@@ -1568,7 +1672,9 @@ function renderVerification(verifs, dossier = state.activeDossier) {
 
     const meta = document.createElement("div");
     meta.className = "verify-meta";
-    if (isLocalFallback) {
+    if (sampleAudit) {
+      meta.append(makePill("Saved references", { tone: "quiet" }));
+    } else if (isLocalFallback) {
       meta.append(
         makePill("Local deterministic fallback", { tone: "warning" }),
         makePill("Remote sandbox at capacity", { tone: "quiet" })
@@ -1580,7 +1686,7 @@ function renderVerification(verifs, dossier = state.activeDossier) {
         makePill("Zero secrets", { tone: "quiet" })
       );
     }
-    if (v.sandbox_id) {
+    if (v.sandbox_id && !sampleAudit) {
       meta.appendChild(makePill(v.sandbox_id, { tone: "quiet" }));
     }
     body.appendChild(meta);
@@ -1617,14 +1723,14 @@ function renderVerification(verifs, dossier = state.activeDossier) {
       body.appendChild(errDiv);
     }
 
-    if (v.code) {
+    if (v.code && (!isLocalFallback || sampleAudit)) {
       const det = document.createElement("details");
       det.className = "event-details";
       const detKey = `${dossierKey}:verify-${v.id ?? idx}`;
       det.dataset.detailKey = detKey;
       if (openDetails.has(detKey)) det.open = true;
       const s = document.createElement("summary");
-      s.textContent = "View executed Python script";
+      s.textContent = sampleAudit ? "View citation check" : "View Python script";
       const pre = document.createElement("pre");
       pre.className = "code-block";
       pre.textContent = v.code;
@@ -1687,27 +1793,25 @@ function renderSourcesTab(sources) {
     if (dom) {
       head.appendChild(makePill(dom, { tone: "quiet" }));
     }
-    if (s.scraped) {
-      head.appendChild(makePill("Scraped", { tone: "success", icon: "check" }));
-    }
+    if (s.evidence_type) head.appendChild(makePill(s.evidence_type, { tone: "quiet" }));
     if (s.published_at) {
       head.appendChild(makePill(s.published_at, { tone: "quiet" }));
     }
 
     const link = document.createElement("a");
     link.className = "source-card-title";
-    link.href = safeUrl(s.url);
+    if (canLinkToSources()) link.href = safeUrl(s.url);
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.textContent = s.title || s.url;
 
     const snip = document.createElement("p");
     snip.className = "source-snippet";
-    snip.textContent = s.snippet || s.url;
+    snip.textContent = trimLabel(s.evidence_excerpt || s.snippet || s.url, 290);
 
     card.append(head, link, snip);
 
-    if (s.content_markdown && s.content_markdown.length > (s.snippet || "").length + 40) {
+    if (s.content_markdown?.length > 290) {
       const det = document.createElement("details");
       det.className = "event-details";
       const detKey = `${dossierKey}:source-${s.citation_index}`;
@@ -1716,7 +1820,7 @@ function renderSourcesTab(sources) {
       const sum = document.createElement("summary");
       sum.textContent = `Read captured evidence (${s.content_markdown.length.toLocaleString()} chars)`;
       const pre = document.createElement("pre");
-      pre.textContent = s.content_markdown.slice(0, 3500);
+      pre.textContent = s.content_markdown;
       det.append(sum, pre);
       card.appendChild(det);
     }
@@ -1728,10 +1832,16 @@ function renderSourcesTab(sources) {
 // ------------------------------------------------------------------
 // Safe DOM Markdown & SVG Builders (zero raw innerHTML XSS)
 // ------------------------------------------------------------------
+function canLinkToSources() {
+  // Previous demo dossiers used placeholder URLs. Keep those links disabled.
+  const d = state.activeDossier;
+  return !d?.demo_mode || d.telemetry?.sample_kind === "reference";
+}
+
 function safeUrl(raw) {
   try {
     const u = new URL(raw, window.location.href);
-    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+    if (!u.username && !u.password && /^https?:\/\//i.test(raw) && (u.protocol === "http:" || u.protocol === "https:")) return u.href;
   } catch { /* fall through */ }
   return "#";
 }
@@ -1828,7 +1938,7 @@ function renderMarkdownToDom(md, onCitationClick, headingsOut = null) {
     }
 
     // Headings
-    const hMatch = line.match(/^(#{1,3})\s+(.*)$/);
+    const hMatch = line.match(/^(#{1,6})\s+(.*)$/);
     if (hMatch) {
       const level = hMatch[1].length;
       const headingText = hMatch[2].trim();
@@ -1927,7 +2037,7 @@ function renderMarkdownToDom(md, onCitationClick, headingsOut = null) {
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !lines[i].startsWith("#") &&
+      !/^#{1,6}\s+/.test(lines[i]) &&
       !lines[i].startsWith(">") &&
       !lines[i].trim().startsWith("```") &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
@@ -1960,31 +2070,42 @@ function appendInline(parent, text, onCitationClick) {
     const tok = m[0];
     if (tok.startsWith("**")) {
       const el = document.createElement("strong");
-      el.textContent = tok.slice(2, -2);
+      appendInline(el, tok.slice(2, -2), onCitationClick);
       parent.appendChild(el);
     } else if (tok.startsWith("*")) {
       const el = document.createElement("em");
-      el.textContent = tok.slice(1, -1);
+      appendInline(el, tok.slice(1, -1), onCitationClick);
       parent.appendChild(el);
     } else if (tok.startsWith("`")) {
       const el = document.createElement("code");
       el.textContent = tok.slice(1, -1);
       parent.appendChild(el);
-    } else if (m[2] && m[3]) {
+    } else if (m[2] && m[3] && !/^\d+$/.test(m[2])) {
       const a = document.createElement("a");
       a.href = safeUrl(m[3]);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.textContent = m[2];
       parent.appendChild(a);
-    } else if (m[4]) {
-      const idx = Number(m[4]);
+    } else if (m[4] || m[2]) {
+      const idx = Number(m[4] || m[2]);
+      const known = state.activeDossier?.sources?.some(s => Number(s.citation_index) === idx);
+      if (!known) {
+        const label = document.createElement("span");
+        label.className = "missing-reference";
+        label.textContent = `[${idx}] missing`;
+        parent.appendChild(label);
+        last = m.index + tok.length;
+        continue;
+      }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cit-chip";
       btn.textContent = `[${idx}]`;
-      btn.title = `Jump to reference [${idx}]`;
-      btn.addEventListener("click", () => onCitationClick(idx));
+      btn.title = `Inspect source [${idx}]`;
+      btn.setAttribute("aria-label", btn.title);
+      btn.setAttribute("aria-controls", "source-reader");
+      btn.addEventListener("click", () => onCitationClick(idx, btn));
       parent.appendChild(btn);
     }
     last = m.index + tok.length;
@@ -2008,6 +2129,7 @@ function summarizeEvent(evt) {
       if (p.phase === "completed") return `Completed ${p.scraped_count}/${p.attempted} pages via ${p.method}`;
       return `Running ${p.method} on ${p.url_count || 0} URLs`;
     case "code_verify":
+      if (p.phase === "sample_audit") return "Checked citation numbers against saved references";
       if (p.phase === "fallback_local") {
         return p.note || "Remote sandbox at capacity (429); running local deterministic verification";
       }
@@ -2062,6 +2184,7 @@ function closeMobileSidebar() {
 }
 
 function setActiveTab(name) {
+  returnToClaim(false);
   state.activeTab = name;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === name;
@@ -2077,11 +2200,16 @@ function setActiveTab(name) {
 // ------------------------------------------------------------------
 // Event Wiring
 // ------------------------------------------------------------------
-els.researchForm.addEventListener("submit", async (e) => {
+els.researchForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const topic = els.topicInput.value.trim();
+  void startResearch();
+});
+
+async function startResearch(example = "") {
+  if (els.btnStart.disabled) return;
+  const topic = example || els.topicInput.value.trim();
   if (topic.length < 3) return;
-  const sources = [...els.researchForm.querySelectorAll('input[name="source"]:checked')].map(
+  const sources = example ? ["web", "arxiv"] : [...els.researchForm.querySelectorAll('input[name="source"]:checked')].map(
     (el) => el.value
   );
   if (!sources.length) {
@@ -2097,9 +2225,11 @@ els.researchForm.addEventListener("submit", async (e) => {
   try {
     const created = await apiFetch("./api/research", {
       method: "POST",
-      body: JSON.stringify({ topic, depth, sources, verify_with_code }),
+      body: JSON.stringify(example
+        ? { sample: true, topic, sources, depth: "deep", verify_with_code: true }
+        : { topic, depth, sources, verify_with_code }),
     });
-    els.topicInput.value = "";
+    if (!example) els.topicInput.value = "";
     setActiveTab("report");
     await loadDossiers();
     await openDossier(created.id, { attachStream: true });
@@ -2107,9 +2237,9 @@ els.researchForm.addEventListener("submit", async (e) => {
     toast(`Could not start research: ${err.message}`);
   } finally {
     els.btnStart.disabled = false;
-    els.btnStartLabel.textContent = "Run deep research";
+    els.btnStartLabel.textContent = "Research";
   }
-});
+}
 
 // IME-safe Enter-to-submit (handles Chrome/Firefox isComposing + Safari keyCode === 229)
 els.topicInput.addEventListener("keydown", (event) => {
@@ -2122,11 +2252,16 @@ els.topicInput.addEventListener("keydown", (event) => {
 
 document.querySelectorAll(".prompt-pill").forEach((btn) => {
   btn.addEventListener("click", () => {
-    els.topicInput.value = btn.dataset.prompt || "";
-    els.topicInput.focus();
+    void startResearch(btn.dataset.prompt);
   });
 });
 
+document.getElementById("reuse-topic").addEventListener("click", () => {
+  const question = state.activeDossier?.topic || "";
+  showComposer();
+  els.topicInput.value = question;
+  els.topicInput.select();
+});
 els.btnNew.addEventListener("click", showComposer);
 els.btnTheme.addEventListener("click", toggleTheme);
 
@@ -2168,7 +2303,7 @@ els.btnCopyLink.addEventListener("click", async () => {
   const shareUrl = `${window.location.origin}${window.location.pathname}#dossier=${encodeURIComponent(state.activeDossier.id)}`;
   try {
     await navigator.clipboard.writeText(shareUrl);
-    toast("Copied dossier link");
+    toast("Copied report link");
   } catch {
     toast("Clipboard copy unavailable in this browser context");
   }
@@ -2192,7 +2327,7 @@ els.btnCopyMd.addEventListener("click", async () => {
     }
     const md = await res.text();
     await navigator.clipboard.writeText(md);
-    toast("Copied dossier Markdown to clipboard");
+    toast("Markdown copied");
   } catch (err) {
     toast(`Could not copy Markdown: ${err?.message || "Clipboard copy unavailable"}`);
   }
@@ -2236,7 +2371,9 @@ if (els.followupForm && els.followupInput) {
           body: JSON.stringify({ question }),
         }
       );
+      if (state.activeDossier?.id !== d.id) return;
       d.followups = [...(d.followups || []), turn];
+      renderCitationsFooter(d.sources || [], d);
       els.followupInput.value = "";
       renderFollowups(d);
       const lastTurn = els.followupList.lastElementChild;
@@ -2278,10 +2415,10 @@ els.btnRenderCard.addEventListener("click", async () => {
 els.btnDelete.addEventListener("click", async () => {
   if (!state.activeDossier) return;
   const id = state.activeDossier.id;
-  if (!window.confirm("Delete this research dossier and all stored sources?")) return;
+  if (!window.confirm("Delete this report and its saved sources?")) return;
   try {
     await apiFetch(`./api/dossiers/${encodeURIComponent(id)}`, { method: "DELETE" });
-    toast("Dossier deleted");
+    toast("Report deleted");
     showComposer();
     await loadDossiers();
   } catch (err) {
@@ -2320,7 +2457,7 @@ async function boot() {
     await openDossier(hashId, { attachStream: true });
     return;
   }
-  const latestCompleted = dossiers.find((d) => d.status === "completed");
+  const latestCompleted = dossiers.find((d) => d.id === safeStorageGet("b3dr-last") && d.status === "completed");
   if (latestCompleted && !state.activeId) {
     await openDossier(latestCompleted.id, { attachStream: false });
   }

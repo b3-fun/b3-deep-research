@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .parser import normalize_citation_spacing
+from .parser import audit_citations, normalize_citation_spacing, source_material
 
 
 def utc_now() -> str:
@@ -704,6 +704,10 @@ class DossierStore:
             for s in sources_rows
         ]
         data["source_count"] = len(data["sources"])
+        for source in data["sources"]:
+            source.update(source_material(source, data["depth"], demo=data["demo_mode"]))
+        if data["report_markdown"]:
+            data["citation_stats"] = audit_citations(data["report_markdown"], data["source_count"])
         data["events"] = [
             {
                 "seq": int(e["seq"]),
@@ -750,6 +754,7 @@ class DossierStore:
                 "dossier_id": f["dossier_id"],
                 "question": f["question"],
                 "answer_markdown": normalize_citation_spacing(f["answer_markdown"]),
+                "citation_stats": audit_citations(f["answer_markdown"], data["source_count"]),
                 "model": f["model"],
                 "usage": _loads(f["usage_json"], {}),
                 "created_at": f["created_at"],

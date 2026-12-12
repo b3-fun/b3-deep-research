@@ -751,6 +751,17 @@ def test_honest_error_when_b3iq_unreachable_never_fakes_data(tmp_path: Path) -> 
         assert dossier["error"]["status"] == 503
 
 
+def test_saved_sample_in_live_mode(tmp_path: Path) -> None:
+    gw = MockB3IQGateway(fail_all=True)
+    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    with TestClient(app) as client:
+        response = client.post("/api/research", json={"topic": "SQLite WAL at edge", "sample": True})
+        dossier = wait_for_dossier(client, response.json()["id"])
+        assert dossier["demo_mode"] and dossier["telemetry"]["sample_kind"] == "reference"
+        assert dossier["citation_stats"]["unique_citations"] == 3
+        assert "Offline sample" in client.get("/api/dossiers/" + dossier["id"] + "/export.md").text
+
+
 def test_explicit_demo_mode_preview(tmp_path: Path) -> None:
     gw = MockB3IQGateway(fail_all=True)
     app = create_app(
@@ -1421,3 +1432,187 @@ def test_static_ui_includes_toc_print_and_followup_surfaces() -> None:
     assert "@media print" in styles_css
 
 
+
+
+@pytest.mark.parametrize(
+    ("topic", "providers", "phrase", "expected_urls"),
+    [
+        (
+            "How does FlashAttention reduce memory use?",
+            ["arxiv", "web"],
+            "softmax",
+            ["arxiv.org/abs/2205.14135", "github.com/Dao-AILab/flash-attention"],
+        ),
+        (
+            "Compare FlashAttention-2 and FlashAttention-3 memory hierarchy and FP8 throughput tradeoffs on modern GPUs.",
+            ["arxiv"],
+            "Tensor Memory Accelerator",
+            ["arxiv.org/abs/2307.08691", "arxiv.org/abs/2407.08608"],
+        ),
+        (
+            "Compare FlashAttention-2 and FlashAttention-3 FP8 throughput.",
+            ["web"],
+            "authors report",
+            ["tridao.me/blog/2024/flash3/"],
+        ),
+        (
+            "Analyze SQLite WAL mode vs Litestream and Turso for durable edge agent state persistence.",
+            ["web", "hn"],
+            "one writer",
+            ["www.sqlite.org/wal.html", "litestream.io/how-it-works/", "docs.turso.tech/features/embedded-replicas/introduction"],
+        ),
+        (
+            "Evaluate Firecracker microVMs vs gVisor for isolating untrusted LLM-generated Python code execution.",
+            ["web", "wikipedia"],
+            "Sentry",
+            ["firecracker-microvm.github.io/", "gvisor.dev/docs/architecture_guide/intro/", "gvisor.dev/docs/architecture_guide/performance/"],
+        ),
+    ],
+)
+def test_cited_samples_respect_source_choices(
+    tmp_path: Path, topic: str, providers: list[str], phrase: str, expected_urls: list[str]
+) -> None:
+    gw = MockB3IQGateway(fail_all=True)
+    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_transport=httpx.MockTransport(gw.handler))
+    with TestClient(app) as client:
+        resp = client.post("/api/research", json={
+            "topic": topic, "depth": "deep", "sources": providers, "verify_with_code": True,
+        })
+        dossier_id = resp.json()["id"]
+        dossier = wait_for_dossier(client, dossier_id)
+        assert dossier["telemetry"]["sample_kind"] == "reference"
+        assert phrase in dossier["report_markdown"]
+        assert all(s["provider"] in providers and not s["scraped"] for s in dossier["sources"])
+        assert [s["url"] for s in dossier["sources"]] == [f"https://{url}" for url in expected_urls]
+        assert dossier["citation_stats"]["cited_indices"] == list(range(1, len(expected_urls) + 1))
+        assert dossier["citation_stats"]["invalid_indices"] == []
+        assert dossier["verifications"][0]["sandbox_id"] == "local-sample-citations"
+        export = client.get(f"/api/dossiers/{dossier_id}/export.md").text
+        assert "Offline sample" in export and "Local citation check" in export
+        assert all(t not in export for t in ("410 ms", "2.8×", "concurrency limit", "Sandbox ID", "example.org"))
+        if phrase == "softmax":
+            assert "32 MiB" in export and "128 MiB" in export
+            response = client.post(f"/api/dossiers/{dossier_id}/followups", json={"question": "How does softmax work?"})
+            answer = response.json()["answer_markdown"]
+            assert "Related sample note" in answer and "softmax" in answer and "[1]" in answer
+            unrelated = client.post(f"/api/dossiers/{dossier_id}/followups", json={"question": "Capital of Japan?"})
+            assert "cannot research" in unrelated.json()["answer_markdown"]
+
+
+@pytest.mark.parametrize(("topic", "providers", "reason"), [
+    ("Can electric bicycles use solid-state batteries? [7]", ["web", "arxiv"], "no saved answer"),
+    ("How much does SQLite support cost?", ["web"], "no saved answer"),
+    ("How does FlashAttention reduce memory use?", ["hn", "wikipedia"], "Enable Web or arXiv"),
+    ("SQLite WAL at edge", ["arxiv"], "Enable Web"),
+])
+def test_offline_plan_has_no_invented_evidence(
+    tmp_path: Path, topic: str, providers: list[str], reason: str
+) -> None:
+    gw = MockB3IQGateway(fail_all=True)
+    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_transport=httpx.MockTransport(gw.handler))
+    with TestClient(app) as client:
+        resp = client.post("/api/research", json={"topic": topic, "sources": providers, "verify_with_code": True})
+        dossier_id = resp.json()["id"]
+        dossier = wait_for_dossier(client, dossier_id)
+        assert dossier["telemetry"]["sample_kind"] == "plan"
+        assert reason in dossier["report_markdown"] and "No sources were retrieved" in dossier["report_markdown"]
+        assert dossier["sources"] == [] and dossier["verifications"] == []
+        assert dossier["citation_stats"]["total_citations"] == 0
+        assert dossier["citation_stats"]["invalid_indices"] == []
+        assert not any(e["type"] in ("source", "scrape", "code_verify") for e in dossier["events"])
+        turn = client.post(f"/api/dossiers/{dossier_id}/followups", json={"question": "Why?"})
+        assert "cannot research" in turn.json()["answer_markdown"]
+        export = client.get(f"/api/dossiers/{dossier_id}/export.md").text
+        assert "Research plan" in export and "## References" not in export
+
+
+
+def test_numbered_citations_resolve_only_against_saved_evidence() -> None:
+    from app.parser import link_citations, source_material
+
+    sources = [{"citation_index": 1, "url": "https://example.org/topic?q=1"}]
+    report = (
+        "Claim [1](https://model.invalid/invented) [9]. "
+        "Literal `data[2]`\n\n```python\ndata[3]\n```"
+    )
+    stats = audit_citations(report, 1)
+    assert stats["cited_indices"] == [1]
+    assert stats["invalid_indices"] == [9]
+    exported = link_citations(report, sources)
+    assert "[1](<https://example.org/topic?q=1>)" in exported
+    assert "model.invalid" not in exported
+    assert "[9] **(missing source)**" in exported
+    assert "`data[2]`" in exported and "data[3]\n```" in exported
+    source = {"provider": "arxiv", "scrape_tier": "pack", "scraped": True,
+              "snippet": "Search summary", "content_markdown": "A" * 2700}
+    assert source_material(source, "quick") == {"evidence_type": "Abstract", "evidence_excerpt": "A" * 1400}
+    assert len(source_material(source, "deep")["evidence_excerpt"]) == 2200
+
+
+def test_title_dedup_keeps_provider_and_excerpt_together() -> None:
+    title = "A measured comparison of five approaches to local caching"
+    site = {"url": "https://example.org/study", "title": title, "provider": "web", "snippet": "Search text"}
+    paper = {
+        "url": "https://arxiv.org/abs/2407.08608", "title": title, "provider": "arxiv",
+        "content_markdown": "Paper text", "scraped": True, "scrape_tier": "pack",
+    }
+    other = {**paper, "url": "https://elsewhere.example/study", "content_markdown": "Longer unrelated article text"}
+    merged = deduplicate_sources([site, paper, other, {**site, "url": "file:///local/file"}])
+    assert len(merged) == 1
+    assert merged[0]["provider"] == "arxiv"
+    assert merged[0]["url"] == paper["url"]
+    assert merged[0]["content_markdown"] == "Paper text"
+
+
+def test_missing_and_reordered_pages_preserve_evidence_in_followups_and_export(tmp_path: Path) -> None:
+    gw = MockB3IQGateway()
+    urls = ["https://example.org/a", "https://example.org/b", "https://example.org/c"]
+    fallback_requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/vision/search":
+            return httpx.Response(200, json={"results": [
+                {"url": u, "title": f"Study {i}", "description": f"Search snippet {i}"}
+                for i, u in enumerate(urls)
+            ]})
+        if path == "/v1/routines/gather-sources/runs":
+            return httpx.Response(200, json={"status": "succeeded", "result": {"pages": [
+                {"page": {"url": urls[2], "markdown": "Page C"}},
+                {"url": urls[0], "status_code": 404, "markdown": "Error response"},
+                {"markdown": "Unattributed text"},
+            ]}})
+        if path == "/v1/vision/scrape":
+            url = json.loads(request.content)["url"]
+            fallback_requests.append(url)
+            return httpx.Response(200, json={"url": url, "markdown": "Page B"})
+        return gw.handler(request)
+
+    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    with TestClient(app) as client:
+        res = client.post("/api/research", json={
+            "topic": "How does tiling work?", "depth": "quick", "sources": ["web"], "verify_with_code": False,
+        })
+        dossier_id = res.json()["id"]
+        dossier = wait_for_dossier(client, dossier_id)
+        assert dossier["status"] == "completed"
+        assert fallback_requests == [urls[1]]
+        assert [s["evidence_excerpt"] for s in dossier["sources"]] == ["Search snippet 0", "Page B", "Page C"]
+        assert [s["evidence_type"] for s in dossier["sources"]] == ["Search snippet", "Page extract", "Page extract"]
+        assert dossier["citation_stats"]["invalid_indices"] == [4]
+        turn = client.post(f"/api/dossiers/{dossier_id}/followups", json={"question": "Which source compared latency?"}).json()
+        assert turn["citation_stats"]["invalid_indices"] == [4]
+        for call in gw.calls[-2:]:
+            messages = call["json"]["messages"]
+            context = messages[1]["content"]
+            assert "Page B" in context and "Page C" in context
+            assert "Unattributed text" not in context and "Error response" not in context
+            assert "Search snippet 1" not in context
+        exported = client.get(f"/api/dossiers/{dossier_id}/export.md").text
+        assert "Missing references [4]" in exported
+        assert exported.count("[4] **(missing source)**") >= 2
+        assert "[2](<https://example.org/b>)" in exported
+        assert "Search snippet" in exported and "Page extract" in exported
+        payload = client.get(f"/api/dossiers/{dossier_id}/export.json").json()
+        assert payload["followups"][0]["citation_stats"] == turn["citation_stats"]
+        assert payload["sources"][1]["evidence_excerpt"] == "Page B"

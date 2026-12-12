@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from .parser import normalize_citation_spacing, sanitize_svg
+from .parser import link_citations, normalize_citation_spacing, sanitize_svg, source_url
 from .researcher import build_evidence_distribution_svg, is_degenerate_chart_svg
 
 
@@ -19,20 +19,28 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
     ]
 
     stats = dossier.get("citation_stats") or {}
-    if stats:
-        lines.append(
-            f"**Evidence Profile:** {dossier.get('source_count', len(dossier.get('sources', [])))} sources gathered · "
-            f"{stats.get('unique_citations', 0)} uniquely cited ({int(round(stats.get('coverage_ratio', 0) * 100))}% coverage) · "
-            f"{stats.get('total_citations', 0)} inline citations"
-        )
-        lines.append("")
+    sources = dossier.get("sources") or []
+    if dossier.get("demo_mode") and (dossier.get("telemetry") or {}).get("sample_kind") != "reference":
+        sources = [{**source, "url": ""} for source in sources]
+    if dossier.get("demo_mode"):
+        lines.extend(["> Offline sample. No live research was run.", ""])
+    if stats and (not dossier.get("demo_mode") or dossier.get("sources")):
+        cited = stats.get("unique_citations", 0)
+        lines.extend([f"**Sources cited** · {cited} of {len(sources)}", ""])
+        if stats.get("invalid_indices"):
+            missing = " ".join(f"[{idx}]" for idx in stats["invalid_indices"])
+            lines.extend([f"> Missing references {missing}. Check the affected claims.", ""])
+        elif not cited:
+            lines.extend(["> No inline citations matched the saved sources.", ""])
 
     if dossier.get("report_markdown"):
-        lines.append(normalize_citation_spacing(dossier["report_markdown"]).strip())
+        lines.append(link_citations(normalize_citation_spacing(dossier["report_markdown"]).strip(), sources))
         lines.append("")
 
     verifications = dossier.get("verifications") or []
-    if verifications:
+    if verifications and verifications[0].get("sandbox_id") == "local-sample-citations":
+        lines.extend(["---", "", "## Local citation check", "", verifications[0]["stdout"], ""])
+    elif verifications:
         v = verifications[0]
         is_local_fallback = str(v.get("sandbox_id") or "").startswith("local-")
         heading = (
@@ -57,10 +65,12 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
                 "",
             ]
         )
+        if v.get("error"):
+            lines.extend(["> Code check failed. No successful result was recorded.", ""])
         if v.get("stdout"):
-            lines.extend(["### Verification Output", "", "```text", v["stdout"].strip(), "```", ""])
-        if v.get("code"):
-            lines.extend(["### Executed Python", "", "```python", v["code"].strip(), "```", ""])
+            lines.extend(["### Output", "", "```text", v["stdout"].strip(), "```", ""])
+        if v.get("code") and not is_local_fallback:
+            lines.extend(["### Python", "", "```python", v["code"].strip(), "```", ""])
 
     followups = dossier.get("followups") or []
     if followups:
@@ -68,17 +78,18 @@ def build_export_markdown(dossier: dict[str, Any]) -> str:
         for turn in followups:
             lines.append(f"### Q: {turn['question']}")
             lines.append("")
-            lines.append(normalize_citation_spacing(turn.get("answer_markdown") or "").strip())
+            lines.append(link_citations(normalize_citation_spacing(turn.get("answer_markdown") or "").strip(), sources))
             lines.append("")
 
-    sources = dossier.get("sources") or []
     if sources:
         lines.extend(["---", "", "## References", ""])
         for s in sources:
-            prov = str(s.get("provider") or "web").upper()
-            meta = f" ({s['published_at']})" if s.get("published_at") else ""
-            lines.append(f"[{s['citation_index']}] **{s['title']}** [{prov}]{meta} — {s['url']}")
-        lines.append("")
+            url = source_url(s["url"])
+            kind = s.get("evidence_type") or str(s["provider"]).upper()
+            meta = f" · {s['published_at']}" if s.get("published_at") else ""
+            title = html.escape(s["title"]).replace("[", "&#91;").replace("]", "&#93;")
+            reference = f"[{title}](<{url}>)" if url else title
+            lines.extend([f"[{s['citation_index']}] {reference} · {kind}{meta}", ""])
 
     return "\n".join(lines).strip() + "\n"
 
@@ -93,6 +104,11 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     completed = html.escape(str(dossier.get("completed_at") or dossier.get("created_at") or "")[:19].replace("T", " "))
 
     sources = dossier.get("sources") or []
+    sample_kind = (dossier.get("telemetry") or {}).get("sample_kind")
+    if sample_kind == "plan":
+        title = "Research plan"
+    elif sample_kind == "reference":
+        title = html.escape(dossier.get("angle") or "Sample report")
     stats = dossier.get("citation_stats") or {}
     coverage_pct = int(round(float(stats.get("coverage_ratio") or 0) * 100))
     unique_cit = int(stats.get("unique_citations") or 0)
@@ -119,19 +135,28 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
         chart_block = f'<div class="questions-box"><div class="panel-label">INVESTIGATION AXES</div><ul>{q_items}</ul></div>'
 
     source_rows = []
-    for s in sources[:5]:
+    cited = set(stats.get("cited_indices") or [])
+    cited_sources = [s for s in sources if s.get("citation_index") in cited]
+    for s in cited_sources[:5]:
         idx = int(s.get("citation_index") or 0)
         prov = html.escape(str(s.get("provider") or "web").upper())
         stitle = html.escape(str(s.get("title") or s.get("url") or ""))[:74]
+        url = source_url(str(s.get("url") or ""))
+        if url and (not dossier.get("demo_mode") or sample_kind == "reference"):
+            stitle = f'<a href="{html.escape(url)}" style="color:inherit">{stitle}</a>'
         source_rows.append(
             f'<li><span class="cit">[{idx}]</span><span class="prov">{prov}</span><span class="stitle">{stitle}</span></li>'
         )
-    sources_html = "".join(source_rows) or '<li class="muted">No sources captured</li>'
-    if verifications and not verifications[0].get("error"):
+    sources_html = "".join(source_rows) or '<li class="muted">No sources cited</li>'
+    if dossier.get("demo_mode"):
+        verif_badge = "SAMPLE REPORT" if sources else "RESEARCH PLAN"
+    elif stats.get("invalid_indices"):
+        verif_badge = "MISSING REFERENCES"
+    elif verifications and not verifications[0].get("error"):
         verif_badge = (
-            "CORPUS VERIFIED"
+            "LOCAL CORPUS AUDIT"
             if str(verifications[0].get("sandbox_id") or "").startswith("local-")
-            else "SANDBOX VERIFIED"
+            else "CODE EXECUTED"
         )
     else:
         verif_badge = "MULTI-SOURCE"
@@ -363,7 +388,7 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
     <div class="pills">
       <span class="pill accent">{verif_badge}</span>
       <span class="pill">{depth}</span>
-      <span class="pill">{html.escape(" · ".join(providers) or "WEB")}</span>
+      <span class="pill">{html.escape(" · ".join(providers) or ("NO SOURCES" if sample_kind else "WEB"))}</span>
     </div>
   </div>
   <div class="main">
@@ -375,15 +400,15 @@ def build_briefing_html(dossier: dict[str, Any]) -> str:
         <p class="summary">{summary}</p>
       </div>
       <div class="metrics">
-        <div class="metric"><div class="val">{len(sources)}</div><div class="lbl">Primary Sources</div></div>
+        <div class="metric"><div class="val">{len(sources)}</div><div class="lbl">Sources</div></div>
         <div class="metric"><div class="val">{unique_cit}</div><div class="lbl">Cited Sources</div></div>
-        <div class="metric"><div class="val">{coverage_pct}%</div><div class="lbl">Citation Coverage</div></div>
+        <div class="metric"><div class="val">{coverage_pct}%</div><div class="lbl">Sources Cited</div></div>
       </div>
     </div>
     <div class="right">
       {chart_block}
       <div class="sources-box">
-        <div class="panel-label">TOP CITED SOURCES</div>
+        <div class="panel-label">CITED SOURCES</div>
         <ul>{sources_html}</ul>
       </div>
     </div>
