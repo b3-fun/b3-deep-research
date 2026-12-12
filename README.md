@@ -1,15 +1,15 @@
-# Deep Research Studio
+<p align="center">
+  <img src="./assets/hero-banner.png" alt="Deep Research Studio on B3IQ" width="880" />
+</p>
 
-**Head & Hands multi-source research studio on B3IQ.** Searches arXiv, Wikipedia, and Hacker News via keyless Action Packs, verifies quantitative claims inside an isolated warm `code-interpreter` microVM (`egress: deny`), synthesizes cited dossiers with `b3os/default`, and indexes everything in SQLite FTS5.
-
-<p>
+<p align="center">
   <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/deploy-on-b3iq-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="./assets/deploy-on-b3iq-light.svg">
       <img alt="Deploy on B3IQ" src="./assets/deploy-on-b3iq-dark.svg" height="38">
     </picture>
-  </a>&nbsp;
+  </a>&nbsp;&nbsp;
   <a href="https://deep-research.b3iq.app">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/try-live-demo-dark.svg">
@@ -19,66 +19,82 @@
   </a>
 </p>
 
-> **Try it live:** [deep-research.b3iq.app](https://deep-research.b3iq.app) · **Browse all templates:** [b3iq.org/platform/templates](https://b3iq.org/platform/templates)
+<p align="center">
+  <a href="https://deep-research.b3iq.app"><b>Live App</b></a> &middot;
+  <a href="#live-walkthrough">Demo</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#b3iq-vs-diy-stack">B3IQ vs. DIY</a> &middot;
+  <a href="#quickstart">Quickstart</a> &middot;
+  <a href="https://b3iq.org/platform/templates">All Templates</a>
+</p>
 
-<br/>
+Searches arXiv, Wikipedia, and Hacker News without external API keys, checks quantitative claims inside an isolated Firecracker microVM (`egress: deny`), and saves inline-cited dossiers to SQLite FTS5. One `b3iq.yaml` provisions the app, browsers, code sandbox, co-located inference, and persistent storage.
 
-![Deep Research Studio live on B3IQ](./assets/preview.png)
+<p align="center">
+  <img src="./assets/preview.png" alt="Deep Research Studio live on B3IQ" width="880" />
+</p>
 
-### Live Walkthrough (Captured with B3IQ Render)
+## Live Walkthrough
 
-![Deep Research Studio animated demo on deep-research.b3iq.app](./assets/demo.gif)
+<p align="center">
+  <img src="./assets/demo.gif" alt="Deep Research Studio animated walkthrough on deep-research.b3iq.app" width="880" />
+</p>
 
----
+<p align="center"><em>Running a live multi-source research query and Python verification pass on deep-research.b3iq.app.</em></p>
 
-### Architecture
+## Architecture
 
-![Deep Research Studio B3IQ Architecture](./assets/architecture.svg)
+<p align="center">
+  <img src="./assets/architecture.png" alt="Deep Research Studio B3IQ architecture" width="880" />
+</p>
 
-| B3IQ Primitive | Role in Deep Research Studio | Keys Needed |
-| :--- | :--- | :--- |
-| **Action Packs** | `arxiv`, `wikipedia`, and `hacker-news` keyless search & paper retrieval | None |
-| **Browsers (`vision`)** | Scrapes linked primary articles and technical references on demand | None |
-| **Warm `code-interpreter`** | Isolated Python microVM (`1024 MiB`, `egress: deny`) verifies numbers & plots SVG charts | None |
-| **Platform Inference** | `b3os/default` plans queries, cross-checks evidence, and writes inline-cited dossiers | None |
-| **Routine + Render + FTS5** | `gather-sources` routine, studio briefing PNG/MP4 exports, `2 GiB` SQLite FTS5 archive | None |
-
----
+<p align="center"><em>All five B3IQ primitives run over the 0.70 ms local bus with zero external keys.</em></p>
 
 ## B3IQ vs. DIY Stack
 
-![B3IQ vs. DIY Stack — Deep Research Studio](./assets/stack-comparison.svg)
+<p align="center">
+  <img src="./assets/stack-comparison.png" alt="B3IQ vs. DIY Stack — Deep Research Studio" width="880" />
+</p>
+
+<p align="center"><em>Right-sized 512 MiB B3IQ service with Qwen 3.5 9B FP8 token parity (Dec 2026 list prices; solo hobby free tiers differ). Methodology and raw JSON in [b3-fun/b3-platform-benchmarks](https://github.com/b3-fun/b3-platform-benchmarks).</em></p>
+
+<details>
+<summary><strong>View full 3-tier cost breakdown (Solo / Team / Scale)</strong></summary>
+
+<br/>
 
 | Stack | Vendors | External Keys | Solo (100/mo) | Team (1,000/mo · 4 devs) | Scale (10,000/mo · 5 devs) |
 | :--- | :---: | :---: | ---: | ---: | ---: |
-| **B3IQ Platform** (`512 MiB` service · `b3iq.yaml`) | **1** | **0** | `$6.81` | **`$17.22`** | **`$121.34`** |
-| **Vercel** + Turso + Browserless + OpenRouter | 4 | 3 | `$0.30` | `$137.00` | `$299.00` |
-| **Railway** + E2B + Browserless + OpenRouter | 4 | 3 | `$5.30` | `$198.26` | `$342.59` |
+| **B3IQ Platform** (`512 MiB` · `b3iq.yaml`) | **1** | **0** | `$6.81` | **`$17.22`** | `$121.34` |
+| **Vercel + Turso + Browserless + OpenRouter** | 4 | 3 | `$0.30` | `$137.00` | `$299.00` |
+| **Railway + E2B + Browserless + OpenRouter** | 4 | 3 | `$5.30` | `$198.26` | `$342.59` |
 
-<sub>Right-sized 512 MiB B3IQ service; Qwen 3.5 9B FP8 token parity across stacks; Dec 2026 list prices. Solo reflects hobby free tiers. Full methodology, raw latency JSON, and reproducible harnesses in [b3-fun/b3-platform-benchmarks](https://github.com/b3-fun/b3-platform-benchmarks).</sub>
+</details>
 
----
-
-### Quickstart
+## Quickstart
 
 ```bash
 # Deploy directly from GitHub on B3IQ (zero secrets required)
 npx b3iq deploy https://github.com/b3-fun/b3-deep-research
 
-# Or run locally with tests
+# Local tests & offline demo
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
 .venv/bin/pytest -q
 DEMO_MODE=1 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
 <details>
-<summary><strong>API, Verification & Evals</strong></summary>
+<summary><strong>API, optional Slack routine & CI evals</strong></summary>
 
-- **Head & Hands:** Claims extracted from papers and threads are double-checked with runnable Python code in a disposable sandbox before synthesis.
+<br/>
+
+- **Action Packs:** `io.b3os/arxiv`, `io.b3os/wikipedia`, and `io.b3os/hacker-news` (keyless).
 - **Endpoints:** `GET /healthz`, `POST /api/research`, `GET /api/research/:id/stream` (SSE), `GET /api/dossiers`, `POST /api/dossiers/:id/followups`, `POST /api/eval`.
-- **Optional Slack Publishing:** Deploy with `b3iq apply -f b3iq.slack.yaml` (uses `routines/publish-report.yaml`) to screenshot and post finished dossiers to Slack automatically.
-- **CI Evals:** `b3iq.yaml` runs `evals/cases.jsonl` scoring JSON schema validity, inline citation presence, and LLM-judged grounding.
+- **Optional Slack publishing:** Deploy with `b3iq apply -f b3iq.slack.yaml` to screenshot and post finished dossiers via `routines/publish-report.yaml`.
+- **CI evals:** `b3iq.yaml` runs `evals/cases.jsonl` checking JSON schema validity, inline citations, and grounding.
 
 </details>
 
-Apache-2.0 · Built with [B3IQ](https://b3iq.org)
+---
+
+Apache-2.0 · Built on [B3IQ](https://b3iq.org) · [Browse all templates](https://b3iq.org/platform/templates)
