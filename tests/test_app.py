@@ -16,6 +16,7 @@ from app.db import DossierStore
 from app.main import create_app
 from app.parser import audit_citations, extract_chart_svg, normalize_citation_spacing, parse_arxiv_output, sanitize_svg
 from app.researcher import (
+    _docs_requested,
     build_evidence_distribution_svg,
     canonicalize_url,
     deduplicate_sources,
@@ -1619,3 +1620,68 @@ def test_missing_and_reordered_pages_preserve_evidence_in_followups_and_export(t
         payload = client.get(f"/api/dossiers/{dossier_id}/export.json").json()
         assert payload["followups"][0]["citation_stats"] == turn["citation_stats"]
         assert payload["sources"][1]["evidence_excerpt"] == "Page B"
+
+
+@pytest.mark.parametrize("can_read", [True, False])
+def test_documentation_search_balances_manuals_and_requires_page_evidence(tmp_path: Path, can_read: bool) -> None:
+    gw = MockB3IQGateway()
+    synthesis = []
+    attempted = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content)
+        if path == "/v1/infer/chat/completions":
+            messages = body["messages"]
+            if "Return strict JSON only" in messages[0]["content"]:
+                assert "documentation domain" in messages[1]["content"]
+                answer = json.dumps({"web_queries": [
+                    "site:fern.example export formats", "site:willow.example export formats",
+                ]})
+            else:
+                synthesis.append(messages)
+                answer = "## Executive Summary\n\nFern exports CSV [1]. Willow exports JSON [2]."
+            return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
+        if path == "/v1/vision/search":
+            site = body["query"].split()[0].split(":")[1]
+            return httpx.Response(200, json={"results": [
+                {"url": f"https://{site}.another.example/", "title": "Unrelated manual"},
+                *[{"url": f"https://docs.{site}/{i}", "title": "Export documentation",
+                   "description": "Unverified snippet"} for i in range(4)],
+            ]})
+        if path == "/v1/routines/gather-sources/runs":
+            return httpx.Response(200, json={"status": "succeeded", "result": {"pages": []}})
+        if path == "/v1/vision/scrape":
+            url = body["url"]
+            attempted.append(url)
+            page = "Fern supports CSV" if "fern." in url else "Willow supports JSON"
+            return httpx.Response(200, json={"url": url, "markdown": page if can_read else ""})
+        return gw.handler(request)
+
+    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    with TestClient(app) as client:
+        res = client.post("/api/research", json={
+            "topic": "Compare exports in Fern and Willow using official docs.",
+            "depth": "quick", "sources": ["web", "hn", "arxiv", "wikipedia"], "verify_with_code": False,
+        })
+        dossier = wait_for_dossier(client, res.json()["id"])
+        assert sorted(attempted) == sorted(
+            f"https://docs.{site}.example/{i}" for site in ("fern", "willow") for i in range(2)
+        )
+        assert all(s["provider"] == "web" and ".another." not in s["url"] for s in dossier["sources"])
+        if not can_read:
+            assert dossier["error"]["code"] == "documentation_unavailable"
+            assert not synthesis
+            return
+        assert dossier["status"] == "completed"
+        assert "Not established" in synthesis[0][0]["content"]
+        evidence = synthesis[0][1]["content"]
+        assert "Fern supports CSV" in evidence and "Willow supports JSON" in evidence
+        assert "Unverified snippet" not in evidence
+        assert "Unrelated manual" not in evidence
+
+
+def test_documentation_preference_preserves_explicit_alternative_sources() -> None:
+    assert _docs_requested("Use first-party documentation", ["web"])
+    assert not _docs_requested("Compare official docs with practitioner forums", ["web", "hn"])
+    assert not _docs_requested("Use official docs", ["wikipedia"])
