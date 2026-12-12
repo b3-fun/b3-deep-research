@@ -100,7 +100,9 @@
       if (open) scroll();
     }
     const flip = () => { userOpen = body.hidden; expand(body.hidden); };
-    toggle.onclick = flip;
+    // Expanding replaces the SVG. Keep the detached icon's click from
+    // reaching the header and toggling the panel a second time.
+    toggle.onclick = event => { event.stopPropagation(); flip(); };
     head.onclick = e => { if (!e.target.closest("button")) flip(); };
     dismiss.onclick = () => { root.hidden = true; };
     root.addEventListener("keydown", e => {
@@ -124,7 +126,7 @@
       pinned = true;
       follow.hidden = true;
       if (reset) { root.hidden = false; userOpen = false; expand(true); }
-      picker.replaceChildren(...recent.map((v,i)=>new Option(v.title+(v.done?"":" · Running"),String(i))));
+      picker.replaceChildren(...recent.map((v,i)=>new Option(v.title+" · #"+v.number+(v.done?"":" · Running"),String(i))));
       picker.value = String(recent.indexOf(r));
       picker.hidden = recent.length < 2;
       name.hidden = !picker.hidden;
@@ -140,10 +142,11 @@
     }
     bar.prepend(picker);
     picker.onchange = () => {userOpen = true; display(recent[Number(picker.value)]);};
+    let number = 0;
     function start(options) {
       const then = performance.now();
       const r = {
-        title:safe(options.title || "Run",80), mode: options.mode || "live", rows:[],
+        number:++number, title:safe(options.title || "Run",80), mode: options.mode || "live", rows:[],
         elapsed:()=> (r.until ?? performance.now()) - then,
       };
       recent.unshift(r);
@@ -181,7 +184,7 @@
         r.done = true;
         if (selected !== r) {
           const opt = picker.options[recent.indexOf(r)];
-          if(opt) opt.textContent=r.title;
+          if(opt) opt.textContent=r.title+" · #"+r.number;
           return;
         }
         const keep = pinned;
