@@ -427,6 +427,7 @@ async function openDossier(id, { attachStream = true, activity = null } = {}) {
       activity?.end("Tracking paused", "warning");
       return;
     }
+    const changed = state.activeDossier?.id !== id;
     state.activeDossier = dossier;
     safeStorageSet("b3dr-last", id);
     els.composerView.hidden = true;
@@ -437,6 +438,11 @@ async function openDossier(id, { attachStream = true, activity = null } = {}) {
     } catch { /* ignore */ }
     renderSidebarList();
     renderDossier();
+    // New reports start with the title and answer. Live refreshes keep the reader's tab and place.
+    if (changed) {
+      setActiveTab("report");
+      document.getElementById("main-scroll").scrollTop = 0;
+    }
 
     const running = dossier.status === "queued" || dossier.status === "running";
     if (!activity && attachStream && running) {
@@ -467,6 +473,7 @@ function showComposer() {
   state.activeDossier = null;
   els.dossierView.hidden = true;
   els.composerView.hidden = false;
+  document.getElementById("main-scroll").scrollTop = 0;
   syncPrimaryCta(false);
   els.topbarTitle.textContent = "New brief";
   syncConnectionStatus();
@@ -2337,7 +2344,6 @@ async function startResearch(example = "") {
     void loadDossiers();
     if (request !== state.openSeq) return activity.end("Tracking paused", "warning");
     if (!example) els.topicInput.value = "";
-    setActiveTab("report");
     await openDossier(created.id, { attachStream: true, activity });
   } catch (err) {
     activity.end("Could not start research", "error");

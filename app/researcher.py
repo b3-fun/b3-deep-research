@@ -48,6 +48,22 @@ def _docs_requested(topic: str, sources: list[str]) -> bool:
     ))
 
 
+def _plan_items(value: Any, limit: int) -> list[str]:
+    """A single string is one query. Skip malformed and repeated entries before budgeting."""
+    items: list[str] = []
+    seen: set[str] = set()
+    for item in value if isinstance(value, list) else [value]:
+        if not isinstance(item, str):
+            continue
+        text = clean_ws(item)
+        if text and text.casefold() not in seen:
+            seen.add(text.casefold())
+            items.append(text)
+            if len(items) == limit:
+                break
+    return items
+
+
 def _matches_search_site(query: str, url: str) -> bool:
     """Search providers can ignore site: filters. A match is scope, not proof of ownership."""
     scopes = re.findall(r"(?:^|\s)site:(?:https?://)?([a-z0-9.-]+)(?:/\S*)?(?=\s|$)", query, re.I)
@@ -1026,11 +1042,7 @@ class ResearchOrchestrator:
         parsed = extract_json_object(res["content"]) or {}
         title = clean_ws(str(parsed.get("title") or topic))[:110] or topic[:110]
         angle = clean_ws(str(parsed.get("angle") or f"Evidence-based analysis of {topic}."))
-        sub_qs = [
-            clean_ws(str(q))
-            for q in (parsed.get("sub_questions") or [])
-            if clean_ws(str(q))
-        ][:num_q]
+        sub_qs = _plan_items(parsed.get("sub_questions"), num_q)
         if not sub_qs:
             sub_qs = [
                 f"What are the core mechanisms and architecture behind {topic}?",
@@ -1038,17 +1050,9 @@ class ResearchOrchestrator:
                 f"What failure modes, limitations, and open questions remain?",
             ][:num_q]
 
-        web_queries = [
-            clean_ws(str(q))
-            for q in (parsed.get("web_queries") or [])
-            if clean_ws(str(q))
-        ][:num_web] or [topic]
+        web_queries = _plan_items(parsed.get("web_queries"), num_web) or [topic]
         arxiv_query = clean_ws(str(parsed.get("arxiv_query") or topic))[:180]
-        wiki_queries = [
-            clean_ws(str(q))
-            for q in (parsed.get("wikipedia_queries") or [])
-            if clean_ws(str(q))
-        ][:2] or [topic[:80]]
+        wiki_queries = _plan_items(parsed.get("wikipedia_queries"), 2) or [topic[:80]]
         hn_query = clean_ws(str(parsed.get("hn_query") or topic))[:120]
 
         plan = {
@@ -1085,11 +1089,10 @@ class ResearchOrchestrator:
         raw_items: list[dict[str, Any]] = []
 
         async def fetch_web() -> list[dict[str, Any]]:
-            groups: list[list[dict[str, Any]]] = []
             per_query = 4 if depth == "quick" else 6
-            for q in plan["web_queries"]:
+
+            async def search(q: str) -> list[dict[str, Any]]:
                 found: list[dict[str, Any]] = []
-                groups.append(found)
                 try:
                     async with self._vision_semaphore:
                         res = await self.client.vision_search(
@@ -1101,7 +1104,7 @@ class ResearchOrchestrator:
                         url = clean_ws(str(item.get("url") or ""))
                         title = clean_ws(str(item.get("title") or url))
                         desc = clean_ws(str(item.get("description") or ""))
-                        if not url or (plan.get("documentation") and not _matches_search_site(q, url)):
+                        if not url or not _matches_search_site(q, url) or not _matches_search_site(topic, url):
                             continue
                         found.append(
                             {
@@ -1119,6 +1122,10 @@ class ResearchOrchestrator:
                         )
                 except B3IQError as exc:
                     warnings.append({"provider": "web", "query": q, **exc.to_dict()})
+                return found
+
+            # Bounded by the existing Vision semaphore. Keep plan order even when a later query finishes first.
+            groups = await asyncio.gather(*(search(q) for q in plan["web_queries"]))
             # Share the small scrape budget across subjects before taking second results.
             return [item for row in zip_longest(*groups) for item in row if item is not None]
 

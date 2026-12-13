@@ -1685,3 +1685,44 @@ def test_documentation_preference_preserves_explicit_alternative_sources() -> No
     assert _docs_requested("Use first-party documentation", ["web"])
     assert not _docs_requested("Compare official docs with practitioner forums", ["web", "hn"])
     assert not _docs_requested("Use official docs", ["wikipedia"])
+
+
+def test_parallel_web_queries_preserve_order_and_user_scope(tmp_path: Path) -> None:
+    from app.researcher import _plan_items
+
+    assert _plan_items("  WAL mode ", 2) == ["WAL mode"]
+    assert _plan_items(None, 2) == []
+    gw = MockB3IQGateway()
+    started = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path == "/v1/infer/chat/completions" and "Return strict JSON" in body["messages"][0]["content"]:
+            plan = {"web_queries": [None, "first", " First ", {}, "second"]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(plan)}}]})
+        if request.url.path == "/v1/vision/search":
+            q = body["query"]
+            started.append(q)
+            if q == "first":
+                await asyncio.wait_for(ready.wait(), timeout=2)
+            else:
+                ready.set()
+            return httpx.Response(200, json={"results": [
+                {"url": "https://manual.example.evil.test/extra", "title": "Off-site"},
+                {"url": f"https://manual.example/{q}", "title": q, "description": q},
+            ]})
+        return gw.handler(request)
+
+    ready = asyncio.Event()
+    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    with TestClient(app) as client:
+        res = client.post("/api/research", json={
+            "topic": "site:manual.example Compare the WAL tradeoffs", "sources": ["web"],
+            "depth": "quick", "verify_with_code": False,
+        })
+        dossier = wait_for_dossier(client, res.json()["id"])
+        assert sorted(started) == ["first", "second"]
+        assert dossier["status"] == "completed"
+        assert [s["url"] for s in dossier["sources"]] == [
+            "https://manual.example/first", "https://manual.example/second",
+        ]

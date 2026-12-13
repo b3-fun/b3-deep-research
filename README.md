@@ -1,6 +1,6 @@
 # Deep Research
 
-**How does FlashAttention-3 use Hopper GPUs?** Open the FlashAttention-3 sample and select citation **[2]** to read the saved note beside the claim. Use **Copy with source** to take the passage and its link into a design review.
+Ask a question, check the citations beside each claim and export a sourced brief. Try the FlashAttention report to see how it works.
 
 <p align="center">
   <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-deep-research">
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/preview.png" alt="Sample FlashAttention brief with citation 2 selected and its arXiv source open" width="1040" />
+  <a href="https://deep-research.b3iq.app"><img src="./assets/preview.png" alt="Opening a FlashAttention citation beside the sample report to check the source" width="1040" /></a>
 </p>
 
 ## Check a claim
