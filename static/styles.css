@@ -1515,3 +1515,8 @@ body {
   .source-actions .b3-btn {padding-inline:10px}
   .source-reader:modal {max-height:88dvh}
 }
+#source-excerpt :is(h1,h2,h3,h4,h5,h6) {font-size:15px; line-height:1.4; font-weight:650; margin:0 0 8px}
+#source-excerpt :is(p,pre,ul,ol,blockquote) {margin:0 0 12px}
+#source-excerpt :is(ol,ul) {padding-left:20px}
+#source-excerpt pre {white-space:pre-wrap}
+#source-excerpt :is(th,td) {text-align:left; padding:4px; font-size:13px}

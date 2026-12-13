@@ -1690,7 +1690,13 @@ function inspectCitation(idx, trigger) {
   const material = source.evidence_excerpt ?? source.content_markdown ?? source.snippet;
   const titleLine = material?.match(/^#\s+([^\n]+)\n+/);
   const body = titleLine && titleLine[1] === source.title ? material.slice(titleLine[0].length) : material;
-  excerpt.textContent = body || "Only the title and URL are available.";
+  // Page captures can contain navigation links and internal footnotes.
+  // Render them as source text, never as references into our own report.
+  if (body && source.evidence_type === "Page extract") {
+    excerpt.replaceChildren(renderMarkdownToDom(body, null));
+  } else {
+    excerpt.textContent = body || "Only the title and URL are available.";
+  }
   excerpt.scrollTop = 0;
   document.getElementById("source-meta").textContent = [
     source.evidence_type, extractDomain(href), source.published_at,
@@ -2244,6 +2250,8 @@ function appendInline(parent, text, onCitationClick) {
       const el = document.createElement("code");
       el.textContent = tok.slice(1, -1);
       parent.appendChild(el);
+    } else if (!onCitationClick) {
+      parent.appendChild(document.createTextNode(m[2] || tok));
     } else if (m[2] && m[3] && !/^\d+$/.test(m[2])) {
       const a = document.createElement("a");
       a.href = safeUrl(m[3]);

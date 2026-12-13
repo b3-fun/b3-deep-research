@@ -127,6 +127,8 @@ test("an open citation follows the passage across layouts and copies all its sou
     sources:[1,2].map(n=>({citation_index:n,title:"Report "+n,provider:"web",url:"https://example.org/"+n,
       evidence_type:"Saved note",evidence_excerpt:"Source material "+n}))
   }
+  report.sources[0].evidence_type = "Page extract"
+  report.sources[0].evidence_excerpt = "## Article\\n\\n[Source](https://example.org/path) with its own note [2]."
   await page.route("**/*", async route => {
     const path = new URL(route.request().url()).pathname
     if (path.startsWith("/api/")) {
@@ -141,6 +143,8 @@ test("an open citation follows the passage across layouts and copies all its sou
   await page.goto("https://example.test/#dossier=example")
   const chip = page.locator(".cit-chip")
   await chip.first().click()
+  assert.equal(await page.locator("#source-excerpt").innerText().then(t=>t.includes("Source with its own note [2].")),true)
+  assert.equal(await page.locator("#source-excerpt a, #source-excerpt button").count(),0)
   await page.locator("#claim-refs button").nth(1).click()
   assert.equal(await page.locator("#source-excerpt").textContent(), "Source material 2")
   await page.locator("#copy-claim").click()
