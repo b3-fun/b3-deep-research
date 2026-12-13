@@ -112,3 +112,47 @@ test("the run inspector follows live events, opens agent output and clears betwe
   await page.keyboard.press("Escape")
   await page.locator(".bm-dialog").waitFor({state:"hidden"})
 })
+
+test("an open citation follows the passage across layouts and copies all its sources", async t => {
+  const browser = await chromium.launch({channel:"chrome"})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:1400,height:870}, permissions:["clipboard-read","clipboard-write"]})
+  await page.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{
+    writeText:async value=>{ window.copiedText = value }, readText:async()=>window.copiedText || ""
+  }}))
+  const report = {
+    id:"example",title:"Compare sources",topic:"Compare sources",status:"completed",demo_mode:true,
+    telemetry:{sample_kind:"reference"},angle:"Sample comparison",events:[],depth:"deep",
+    report_markdown:"## Findings\n\nBoth reports describe the release. [1][2]",
+    sources:[1,2].map(n=>({citation_index:n,title:"Report "+n,provider:"web",url:"https://example.org/"+n,
+      evidence_type:"Saved note",evidence_excerpt:"Source material "+n}))
+  }
+  await page.route("**/*", async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.startsWith("/api/")) {
+      const json = path === "/api/dossiers/example" ? report : path === "/api/dossiers" ? {items:[report]} : {demo_mode:true}
+      return route.fulfill({json})
+    }
+    const file = path === "/" ? "index.html" : path.slice(1)
+    if (!/^[\w.-]+\.(?:html|js|css|woff2|svg)$/.test(file)) return route.abort()
+    await route.fulfill({path:dir+file})
+  })
+  page.setDefaultTimeout(5000)
+  await page.goto("https://example.test/#dossier=example")
+  const chip = page.locator(".cit-chip")
+  await chip.first().click()
+  await page.locator("#claim-refs button").nth(1).click()
+  assert.equal(await page.locator("#source-excerpt").textContent(), "Source material 2")
+  await page.locator("#copy-claim").click()
+  await page.waitForFunction(async()=> (await navigator.clipboard.readText()).includes("https://example.org/2"))
+  const content = await page.evaluate(()=>navigator.clipboard.readText())
+  assert.match(content,/Both reports describe the release/)
+  assert.equal((content.match(/https:\/\/example\.org/g)||[]).length,2)
+  assert.match(content,/Saved note/)
+  await page.setViewportSize({width:390,height:844})
+  await page.locator("#source-reader:modal").waitFor()
+  await page.keyboard.press("Escape")
+  await page.locator("#source-reader").waitFor({state:"hidden"})
+  assert.equal(await chip.nth(1).evaluate(el=>el===document.activeElement),true)
+  assert.equal(await page.locator(".selected-passage").count(),0)
+})

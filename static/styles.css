@@ -1486,3 +1486,32 @@ body {
 .prompt-pill span:last-child { font-size:18px; color:var(--hp4-accent-text) }
 .starter-prompts .prompt-pill:is(:hover,:focus-visible) { outline:1px solid var(--hp4-accent) }
 @media(max-width:1210px) { .starter-prompts { grid-template-columns:1fr } .starter-prompts .prompt-pill { padding:10px 14px } }
+
+/* Keep the passage in place. On phones the sheet carries its own context. */
+@media(min-width:1121px) {
+  .reading-grid {grid-template-columns:minmax(0,1fr) minmax(330px,36%);}
+}
+.selected-passage {
+  background:var(--hp4-accent-soft);
+  box-shadow:0 0 0 6px var(--hp4-accent-soft);
+  border-radius:4px;
+}
+.source-reader #source-claim {
+  background:var(--hp4-accent-soft); padding:12px; margin:0 0 14px; line-height:1.55;
+  font-size:14px; border-radius:8px; max-height:22dvh; overflow:auto;
+}
+.source-reader:not(:modal) #source-claim {display:none}
+#claim-refs {display:flex; width:fit-content; flex-wrap:wrap; gap:2px; margin:0 0 14px; max-width:100%}
+#claim-refs button {min-width:32px;padding-inline:8px}
+#source-title {display:block;font-size:16px;line-height:1.4;letter-spacing:-.02em;text-decoration:none}
+#source-title[href]::after {content:" ↗";white-space:nowrap}
+#source-title[href]:hover {text-decoration:underline}
+#source-meta {font-size:13px}
+#source-excerpt {padding-block:12px 2px;border-top:1px solid var(--app-sborder);font-size:15px;line-height:1.6}
+.source-actions {margin-top:16px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#copy-source {margin-top:0}
+@media(max-width:767px){
+  .source-actions .b3-btn,#claim-refs button,.reader-head .b3-btn {min-height:36px}
+  .source-actions .b3-btn {padding-inline:10px}
+  .source-reader:modal {max-height:88dvh}
+}

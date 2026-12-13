@@ -331,10 +331,15 @@
                   <div class="reader-head"><h2 id="source-label" class="b3-heading"></h2>
                     <button class="b3-btn b3-btn-quiet" id="return-to-claim" type="button" data-size="sm">Back to claim</button>
                   </div>
+                  <p id="source-claim"></p>
+                  <div id="claim-refs" class="b3-seg" role="group" aria-label="Sources for this passage" hidden></div>
                   <a id="source-title" target="_blank" rel="noopener noreferrer"></a>
                   <p id="source-meta" class="b3-label"></p>
                   <p id="source-excerpt" tabindex="0"></p>
-                  <button type="button" id="copy-source" class="b3-btn b3-btn-raised" data-size="sm">Copy with source</button>
+                  <div class="source-actions">
+                    <button type="button" id="copy-claim" class="b3-btn b3-btn-brand" data-size="sm">Copy cited passage</button>
+                    <button type="button" id="copy-source" class="b3-btn b3-btn-raised" data-size="sm">Copy source</button>
+                  </div>
                 </dialog>
                 <nav class="report-toc b3-card" id="report-toc" hidden aria-label="Report contents">
                   <span class="b3-label toc-label">In this report</span>
@@ -355,7 +360,7 @@
             </section>
             <section class="followup-card b3-card" data-kind="box" id="followup-section" hidden aria-label="Follow-up questions">
               <div class="b3-panel-head">
-                <span class="panel-title">Follow-up</span>
+                <span class="panel-title">Ask these sources</span>
                 <span class="b3-label tabular-nums" id="followup-count">Ask about this report</span>
               </div>
               <div class="followup-list" id="followup-list"></div>

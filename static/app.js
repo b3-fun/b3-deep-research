@@ -817,7 +817,8 @@ function renderDossier() {
   const reportDate = formatShortDate(d.created_at);
   els.topbarTitle.textContent = reportDate || "Dossier";
 
-  const fullTitle = d.title || d.topic || "Research dossier";
+  const sampleScope = d.demo_mode && d.telemetry?.sample_kind === "reference" && d.angle;
+  const fullTitle = sampleScope || d.title || d.topic || "Research dossier";
   els.dossierTitle.textContent = fullTitle.replace(/^Technical Dossier: /, "");
   const demoLabel = document.getElementById("demo-label");
   demoLabel.hidden = !d.demo_mode;
@@ -1453,6 +1454,10 @@ function renderReportProse(d) {
     appendCitationWarning(els.reportProse, d.citation_stats);
   }
   const headings = [];
+  // In the saved library the concise scope doubles as the second heading.
+  if (d.demo_mode && d.telemetry?.sample_kind === "reference" && d.angle) {
+    cleanedMd = cleanedMd.replace("## " + d.angle + "\n", "## Findings\n");
+  }
   const frag = renderMarkdownToDom(cleanedMd, inspectCitation, headings);
   els.reportProse.appendChild(frag);
   if (d.telemetry?.sample_kind === "plan") {
@@ -1596,34 +1601,86 @@ function renderFollowups(d) {
 }
 
 const reader = document.getElementById("source-reader");
+const readerBreakpoint = matchMedia("(max-width: 1120px)");
 let citationTrigger;
-function returnToClaim(restoreFocus = true) {
-  if (!reader.open) return;
-  reader.close();
-  citationTrigger?.removeAttribute("aria-expanded");
-  if (restoreFocus && citationTrigger?.isConnected) {
-    citationTrigger.focus({ preventScroll: true });
-    citationTrigger.scrollIntoView({ block: "nearest" });
+let citedPassage;
+
+// Each chip belongs to a paragraph, list item or table cell. Never present a
+// word overlap as a verified quotation or drop adjacent references on copy.
+function passageSources(passage) {
+  const chips = new Map();
+  for (const button of passage.querySelectorAll(".cit-chip")) {
+    const n = Number(button.dataset.citation);
+    if (!chips.has(n)) chips.set(n, button);
   }
-  citationTrigger = null;
+  return [...chips].map(([n, button]) => ({
+    n, button, source: state.activeDossier.sources.find(s => Number(s.citation_index) === n),
+  }));
+}
+
+function returnToClaim(restoreFocus = true) {
+  if (!citationTrigger) return;
+  reader.close();
+  citationTrigger.removeAttribute("aria-expanded");
+  citedPassage?.classList.remove("selected-passage");
+  if (restoreFocus && citationTrigger.isConnected) {
+    citationTrigger.focus({preventScroll:true});
+    citationTrigger.scrollIntoView({block:"nearest"});
+  }
+  citedPassage = citationTrigger = null;
 }
 document.getElementById("return-to-claim").addEventListener("click", () => returnToClaim());
+reader.addEventListener("cancel", event => {event.preventDefault();returnToClaim()});
 document.addEventListener("keydown", event => {
   if (reader.open && event.key === "Escape") {
     event.preventDefault();
     returnToClaim();
   }
 });
+function positionReader() {
+  const modal = readerBreakpoint.matches || !citationTrigger.closest("#report-prose");
+  if (reader.open && reader.matches(":modal") !== modal) reader.close();
+  if (!reader.open) modal ? reader.showModal() : reader.show();
+  reader.scrollTop = 0;
+  reader.parentElement.scrollTop = 0;
+}
+readerBreakpoint.addEventListener("change", () => {
+  if (reader.open && citationTrigger?.isConnected) positionReader();
+});
+
 function inspectCitation(idx, trigger) {
   const source = state.activeDossier?.sources?.find(s => Number(s.citation_index) === idx);
-  returnToClaim(false);
   if (!source) {
     toast(`Source [${idx}] is unavailable.`);
     return;
   }
+  citationTrigger?.removeAttribute("aria-expanded");
+  citedPassage?.classList.remove("selected-passage");
   citationTrigger = trigger;
+  citedPassage = trigger.closest("p, li, td, th, blockquote, h1, h2, h3, h4, h5, h6") || trigger.parentElement;
+  citedPassage.classList.add("selected-passage");
   trigger.setAttribute("aria-expanded", "true");
+  const refs = passageSources(citedPassage);
+  const passage = citedPassage.textContent.trim();
+  document.getElementById("source-claim").textContent = passage;
   document.getElementById("source-label").textContent = `[${idx}] ${providerLabel(source.provider)}`;
+  const related = document.getElementById("claim-refs");
+  related.hidden = refs.length < 2;
+  related.replaceChildren();
+  for (const ref of refs) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = `[${ref.n}]`;
+    button.title = ref.source?.title || `Source ${ref.n}`;
+    button.setAttribute("aria-label", `Source ${ref.n} · ${button.title}`);
+    button.setAttribute("aria-pressed", String(ref.n === idx));
+    button.classList.toggle("active",ref.n === idx);
+    button.onclick = () => {
+      inspectCitation(ref.n, ref.button);
+      related.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    };
+    related.appendChild(button);
+  }
   const link = document.getElementById("source-title");
   link.textContent = source.title || source.url;
   const href = source.url && safeUrl(source.url);
@@ -1632,30 +1689,30 @@ function inspectCitation(idx, trigger) {
   const excerpt = document.getElementById("source-excerpt");
   const material = source.evidence_excerpt ?? source.content_markdown ?? source.snippet;
   const titleLine = material?.match(/^#\s+([^\n]+)\n+/);
-  const passage = titleLine && titleLine[1] === source.title ? material.slice(titleLine[0].length) : material;
-  excerpt.textContent = passage || "Only the title and URL are available.";
+  const body = titleLine && titleLine[1] === source.title ? material.slice(titleLine[0].length) : material;
+  excerpt.textContent = body || "Only the title and URL are available.";
   excerpt.scrollTop = 0;
   document.getElementById("source-meta").textContent = [
     source.evidence_type, extractDomain(href), source.published_at,
   ].filter(Boolean).join(" · ");
   const copyButton = document.getElementById("copy-source");
   copyButton.hidden = !material || !link.hasAttribute("href");
-  copyButton.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        [source.title, source.url, source.evidence_type, "", material].join("\n")
-      );
-      toast("Copied with source");
-    } catch {
-      toast("Could not access the clipboard");
-    }
-  };
-  // Follow-ups are outside the two-column reading area.
-  if (matchMedia("(max-width: 1120px)").matches || !trigger.closest("#report-prose")) reader.showModal();
-  else reader.show();
-  reader.scrollTop = 0;
-  reader.parentElement.scrollTop = 0;
+  copyButton.onclick = () => copyEvidence([source.title, source.url, source.evidence_type, "", material].join("\n"), "Copied source");
+  const copyClaim = document.getElementById("copy-claim");
+  copyClaim.hidden = !canLinkToSources() || !refs.length || !!citedPassage.querySelector(".missing-reference")
+    || refs.some(({source:s})=>!s?.url || safeUrl(s.url) === "#");
+  const notes = refs.map(({n,source:s})=>`[${n}] ${s?.title || ""} · ${s?.evidence_type || "Reference"}\n${s?.url || ""}`);
+  copyClaim.onclick = () => copyEvidence([passage, ...notes].join("\n\n"), "Copied passage and references");
+  positionReader();
   document.getElementById("return-to-claim").focus({ preventScroll: true });
+}
+async function copyEvidence(text, success) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(success);
+  } catch {
+    toast("Could not access the clipboard");
+  }
 }
 
 function captureOpenDetails(container) {
@@ -2208,6 +2265,7 @@ function appendInline(parent, text, onCitationClick) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cit-chip";
+      btn.dataset.citation = String(idx);
       btn.textContent = `[${idx}]`;
       btn.title = `Inspect source [${idx}]`;
       btn.setAttribute("aria-label", btn.title);
