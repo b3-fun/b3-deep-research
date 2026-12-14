@@ -2,6 +2,7 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" source(none);
 @import "./run-map.css";
+@import "./guide.css";
 @source "./*.tsx";
 
 :root { --hp4-focus: var(--hp4-accent); --app-control-line: var(--app-gray-400); }

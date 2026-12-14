@@ -141,6 +141,7 @@ test("an open citation follows the passage across layouts and copies all its sou
   })
   page.setDefaultTimeout(5000)
   await page.goto("https://example.test/#dossier=example")
+  await page.locator("[data-guide-start]").click()
   const chip = page.locator(".cit-chip")
   await chip.first().click()
   assert.equal(await page.locator("#source-excerpt").innerText().then(t=>t.includes("Source with its own note [2].")),true)
@@ -159,4 +160,43 @@ test("an open citation follows the passage across layouts and copies all its sou
   await page.locator("#source-reader").waitFor({state:"hidden"})
   assert.equal(await chip.nth(1).evaluate(el=>el===document.activeElement),true)
   assert.equal(await page.locator(".selected-passage").count(),0)
+})
+
+test("the first visit has a dismissible guide and the right project links", async t => {
+  const browser = await chromium.launch({ channel: "chrome" })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport: { width: 390, height: 844 }})
+  page.setDefaultTimeout(3500)
+  await page.route("https://guide.test/", r => r.fulfill({
+    contentType: "text/html", body: "<!doctype html><span data-demo-guide></span>",
+  }))
+  async function visit() {
+    await page.goto("https://guide.test/")
+    for (const file of ["b3iq-ui.css", "b3iq-controls.css"]) await page.addStyleTag({path: dir + file})
+    await page.addScriptTag({path: dir + "b3iq-controls.js"})
+    await page.waitForSelector(".b3-guide-toggle")
+  }
+  await visit()
+  const guide = page.getByRole("dialog")
+  await guide.waitFor()
+  assert.equal(await guide.getByRole("listitem").count(), 3)
+  const repo = "https://github.com/b3-fun/b3-deep-research"
+  const href = name => guide.getByRole("link", {name}).getAttribute("href")
+  assert.equal(await href("B3IQ home"), "https://b3iq.org/")
+  assert.equal(await href("View on GitHub"), repo)
+  assert.equal(await href("All templates"), "https://b3iq.org/platform/templates")
+  assert.equal(new URL(await href("Deploy on B3IQ")).searchParams.get("repo"), repo)
+  await page.keyboard.press("Escape")
+  await guide.waitFor({state:"hidden"})
+  await visit()
+  assert.equal(await guide.count(), 0)
+  await page.getByRole("button", {name:"Demo guide"}).click()
+  await guide.locator("[data-guide-start]").click()
+  await guide.waitFor({state:"hidden"})
+  await page.addInitScript(() => Object.defineProperty(window, "localStorage", {
+    get() { throw new Error("Storage unavailable") },
+  }))
+  await visit()
+  await guide.getByRole("button", { name:"Close guide" }).click()
+  await guide.waitFor({state:"hidden"})
 })

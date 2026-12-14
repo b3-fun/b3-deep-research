@@ -55,3 +55,7 @@ Call `run.log(tool, message, {detail, tone})` with public summaries only. Use
 have a stable key, label, group, status and optional detail, duration in ms and
 inspect callback. Keep secrets, raw responses and user source out of the log.
 Activity is local to the page, with up to 10 recent runs and 160 events each.
+
+### First visit
+
+The app header mounts the guide at `[data-demo-guide]`. Edit `src/demo.ts` to change the steps and repository, then rebuild the controls. The repository also sets the deploy link and the browser storage key. Closing the guide remembers the choice on this origin. Use **Guide** to reopen it.

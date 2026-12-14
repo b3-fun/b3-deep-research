@@ -1,3 +1,4 @@
+import "./guide"
 import { attachMap } from "./run-map"
 // Mount the same shadcn controls in static and server-rendered templates.
 // The public API uses DOM values so forms, keyboard shortcuts and labels still work.
