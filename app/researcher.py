@@ -798,7 +798,7 @@ class ResearchOrchestrator:
                     dossier_id,
                     status="failed",
                     error=err,
-                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.settings.auth_mode},
+                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.client.auth_mode},
                     flush=True,
                 )
                 self._emit(dossier_id, "error", err)
@@ -816,7 +816,7 @@ class ResearchOrchestrator:
                     dossier_id,
                     status="failed",
                     error=err,
-                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.settings.auth_mode},
+                    telemetry={"elapsed_ms": elapsed_ms, "mode": self.client.auth_mode},
                     flush=True,
                 )
                 self._emit(dossier_id, "error", err)
@@ -916,7 +916,7 @@ class ResearchOrchestrator:
         telemetry = {
             "elapsed_ms": elapsed_ms,
             "model": model_used,
-            "auth_mode": self.settings.auth_mode,
+            "auth_mode": self.client.auth_mode,
             "scrape_method": scrape_method,
             "scraped_count": scraped_count,
             "source_count": len(gathered),
@@ -983,8 +983,7 @@ class ResearchOrchestrator:
             await self.client.run_routine(
                 routine,
                 payload,
-                wait_s=5,
-                poll_timeout_s=5.0,
+                wait_s=5.0,
                 traceparent=traceparent,
             )
         except Exception:
@@ -1293,8 +1292,7 @@ class ResearchOrchestrator:
             run = await self.client.run_routine(
                 "gather-sources",
                 {"urls": urls},
-                wait_s=55,
-                poll_timeout_s=75.0,
+                wait_s=75.0,
                 traceparent=traceparent,
             )
             if run.get("status") == "succeeded":
