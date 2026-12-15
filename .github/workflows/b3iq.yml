@@ -74,7 +74,7 @@ jobs:
       - name: Install B3IQ CLI
         if: steps.deployment.outputs.enabled == 'true'
         working-directory: ${{ runner.temp }}
-        run: npm install --global --prefix "$RUNNER_TEMP/b3iq-cli" --ignore-scripts --no-audit --no-fund b3iq@0.3.4
+        run: npm install --global --prefix "$RUNNER_TEMP/b3iq-cli" --ignore-scripts --no-audit --no-fund b3iq@0.3.5
 
       - name: Deploy to B3IQ
         if: steps.deployment.outputs.enabled == 'true'
