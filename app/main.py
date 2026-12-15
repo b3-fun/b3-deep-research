@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from b3iq import AsyncB3IQ
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -124,7 +125,7 @@ def _extract_artifacts(res: dict[str, Any]) -> list[dict[str, Any]]:
 def create_app(
     *,
     settings: Settings | None = None,
-    b3iq_transport: Any = None,
+    b3iq_sdk: AsyncB3IQ | None = None,
     b3iq_video_poll_interval_s: float = 1.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
@@ -134,7 +135,7 @@ def create_app(
         store = DossierStore(cfg.db_path)
         client = B3IQClient(
             cfg,
-            transport=b3iq_transport,
+            sdk=b3iq_sdk,
             video_poll_interval_s=b3iq_video_poll_interval_s,
         )
         orchestrator = ResearchOrchestrator(settings=cfg, store=store, client=client)
@@ -177,19 +178,20 @@ def create_app(
                 "app": cfg.app_name,
                 "db": "ok" if db_ok else "error",
                 "model": cfg.b3iq_model,
-                "auth_mode": cfg.auth_mode,
+                "auth_mode": request.app.state.b3iq.auth_mode,
                 "demo_mode": cfg.demo_mode,
             },
         )
 
     @app.get("/api/config")
-    async def api_config() -> dict[str, Any]:
+    async def api_config(request: Request) -> dict[str, Any]:
+        client: B3IQClient = request.app.state.b3iq
         return {
             "app": cfg.app_name,
             "model": cfg.b3iq_model,
-            "auth_mode": cfg.auth_mode,
+            "auth_mode": client.auth_mode,
             "demo_mode": cfg.demo_mode,
-            "in_sandbox": cfg.in_sandbox,
+            "in_sandbox": client.in_sandbox,
             "packs": ["io.b3os/arxiv", "io.b3os/wikipedia", "io.b3os/hacker-news"],
             "routine": "gather-sources",
             "hands_template": "code-interpreter",

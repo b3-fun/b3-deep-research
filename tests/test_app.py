@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from b3iq import ERROR_CATALOG, AsyncB3IQ
 from fastapi.testclient import TestClient
 
-from app.b3iq_client import B3IQClient, B3IQError, parse_retry_after
-from app.config import Settings, load_settings, sanitize_api_key
+from app.b3iq_client import B3IQClient, B3IQError
+from app.config import Settings
 from app.db import DossierStore
 from app.main import create_app
 from app.parser import audit_citations, extract_chart_svg, normalize_citation_spacing, parse_arxiv_output, sanitize_svg
@@ -38,6 +40,32 @@ ARXIV_ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
   </entry>
 </feed>
 """
+
+
+def problem(code: str, detail: str, *, retry_after: str | None = None) -> httpx.Response:
+    """An error as the API sends it: an RFC 9457 problem with the status and title the API gives that code."""
+    status, _, title = ERROR_CATALOG[code]
+    headers = {"content-type": "application/problem+json"}
+    if retry_after is not None:
+        headers["retry-after"] = retry_after
+    return httpx.Response(
+        status,
+        headers=headers,
+        json={
+            "type": f"https://docs.b3iq.org/errors#{code}",
+            "title": title,
+            "status": status,
+            "code": code,
+            "detail": detail,
+        },
+    )
+
+
+def mock_sdk(api: Any, *, max_retries: int = 3) -> AsyncB3IQ:
+    """The SDK as it runs inside the service, with every call answered by `api`, a handler or a transport."""
+    transport = api if isinstance(api, httpx.AsyncBaseTransport) else httpx.MockTransport(api)
+    http = httpx.AsyncClient(transport=transport)
+    return AsyncB3IQ(node_url="http://127.0.0.1:7700", api_key=None, http_client=http, max_retries=max_retries)
 
 
 class MockB3IQGateway:
@@ -84,10 +112,7 @@ class MockB3IQGateway:
         )
 
         if self.fail_all:
-            return httpx.Response(
-                503,
-                json={"code": "gateway_unavailable", "detail": "Upstream B3IQ gateway unreachable"},
-            )
+            return problem("node_unavailable", "No B3IQ machine answered", retry_after="0")
 
         if path == "/v1/infer/chat/completions":
             self.infer_count += 1
@@ -249,7 +274,7 @@ class MockB3IQGateway:
 
         if path == "/v1/routines/gather-sources/runs":
             if self.routine_404:
-                return httpx.Response(404, json={"code": "routine_not_found", "detail": "Not published"})
+                return problem("routine_not_found", "Not published")
             urls = ((body_json or {}).get("input") or {}).get("urls") or []
             pages = [
                 {
@@ -282,16 +307,7 @@ class MockB3IQGateway:
 
         if path == "/v1/sandboxes" and request.method == "POST":
             if self.sandbox_429:
-                return httpx.Response(
-                    429,
-                    headers={"Retry-After": "0"},
-                    json={
-                        "error": {
-                            "code": "concurrency_limited",
-                            "message": "Maximum concurrent sandboxes reached for org",
-                        }
-                    },
-                )
+                return problem("concurrency_limited", "Maximum concurrent sandboxes reached for org", retry_after="0")
             self.created_sandboxes.append(body_json)
             return httpx.Response(
                 201,
@@ -303,7 +319,7 @@ class MockB3IQGateway:
 
         if path.startswith("/v1/sandboxes/") and path.endswith("/run_code"):
             if self.run_code_500:
-                return httpx.Response(500, json={"code": "kernel_crash", "detail": "Kernel died"})
+                return problem("internal", "Kernel died")
             stdout = (
                 "Verified 4 primary sources; HBM reduction factor=4.2x\n"
                 "<!--CHART_SVG_START-->\n"
@@ -424,27 +440,18 @@ class MockB3IQGateway:
                 },
             )
 
-        return httpx.Response(404, json={"code": "not_found", "detail": f"Unmocked route: {path}"})
+        return problem("route_not_found", f"Unmocked route: {path}")
 
 
-def make_settings(
-    tmp_path: Path,
-    *,
-    demo_mode: bool = False,
-    api_key: str | None = None,
-    retry_base_delay_s: float = 0.005,
-) -> Settings:
+def make_settings(tmp_path: Path, *, demo_mode: bool = False) -> Settings:
     return Settings(
         app_name="b3-deep-research",
-        b3iq_api_url="http://127.0.0.1:7700",
-        b3iq_api_key=api_key,
         b3iq_model="b3os/default",
         b3iq_sandbox_id="sbx_head_01",
         data_dir=tmp_path,
         db_path=tmp_path / "research.db",
         demo_mode=demo_mode,
         max_concurrent_runs=2,
-        retry_base_delay_s=retry_base_delay_s,
     )
 
 
@@ -485,7 +492,7 @@ def test_parsers_and_svg_sanitization() -> None:
 
 def test_healthz_and_static_ui_hygiene(tmp_path: Path) -> None:
     gw = MockB3IQGateway()
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(gw.handler))
     with TestClient(app) as client:
         h = client.get("/healthz")
         assert h.status_code == 200
@@ -605,7 +612,7 @@ def test_citation_spacing_normalization() -> None:
 
 def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) -> None:
     gw = MockB3IQGateway()
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(gw.handler))
     with TestClient(app) as client:
         resp = client.post(
             "/api/research",
@@ -655,6 +662,7 @@ def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) ->
         # Verify routine gather-sources was invoked
         routine_calls = [c for c in gw.calls if c["path"] == "/v1/routines/gather-sources/runs"]
         assert len(routine_calls) == 1
+        assert "wait=60" in routine_calls[0]["query"]
 
         # Verify SSE stream replays persisted events cleanly
         with client.stream("GET", f"/api/research/{dossier_id}/stream") as sse:
@@ -707,7 +715,7 @@ def test_end_to_end_research_hands_fts5_sse_export_and_render(tmp_path: Path) ->
 
 def test_eval_endpoint_contract_and_traceparent(tmp_path: Path) -> None:
     gw = MockB3IQGateway()
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(gw.handler))
     tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     with TestClient(app) as client:
         r = client.post(
@@ -735,7 +743,7 @@ def test_honest_error_when_b3iq_unreachable_never_fakes_data(tmp_path: Path) -> 
     gw = MockB3IQGateway(fail_all=True)
     app = create_app(
         settings=make_settings(tmp_path, demo_mode=False),
-        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_sdk=mock_sdk(gw.handler),
     )
     with TestClient(app) as client:
         resp = client.post(
@@ -751,13 +759,13 @@ def test_honest_error_when_b3iq_unreachable_never_fakes_data(tmp_path: Path) -> 
         dossier = wait_for_dossier(client, resp.json()["id"])
         assert dossier["status"] == "failed"
         assert dossier["report_markdown"] == ""
-        assert dossier["error"]["code"] == "gateway_unavailable"
+        assert dossier["error"]["code"] == "node_unavailable"
         assert dossier["error"]["status"] == 503
 
 
 def test_saved_sample_in_live_mode(tmp_path: Path) -> None:
     gw = MockB3IQGateway(fail_all=True)
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(gw.handler))
     with TestClient(app) as client:
         response = client.post("/api/research", json={"topic": "SQLite WAL at edge", "sample": True})
         dossier = wait_for_dossier(client, response.json()["id"])
@@ -770,7 +778,7 @@ def test_explicit_demo_mode_preview(tmp_path: Path) -> None:
     gw = MockB3IQGateway(fail_all=True)
     app = create_app(
         settings=make_settings(tmp_path, demo_mode=True),
-        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_sdk=mock_sdk(gw.handler),
     )
     with TestClient(app) as client:
         resp = client.post(
@@ -794,7 +802,7 @@ def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path:
     gw = MockB3IQGateway(routine_404=True, run_code_500=True, video_poll_steps=2)
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_sdk=mock_sdk(gw.handler),
         b3iq_video_poll_interval_s=0.005,
     )
     with TestClient(app) as client:
@@ -815,7 +823,7 @@ def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path:
         assert any(c["path"] == "/v1/vision/scrape" for c in gw.calls)
         # Hands sandbox was STILL deleted even though run_code returned 500
         assert gw.deleted_sandboxes == ["sbx_01handsmock00000000000000"]
-        assert dossier["verifications"][0]["error"]["code"] == "kernel_crash"
+        assert dossier["verifications"][0]["error"]["code"] == "internal"
 
         # Video render polls get_render_video to completion and extracts mp4/poster/url_expires_at
         vid = client.post(
@@ -940,125 +948,160 @@ def test_source_canonicalization_and_deduplication() -> None:
 
 
 @pytest.mark.asyncio
-async def test_b3iq_client_retry_backoff_and_no_retry_on_4xx(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert parse_retry_after("2", max_delay_s=5.0) == 2.0
-    assert parse_retry_after("30", max_delay_s=5.0) == 5.0
-    assert parse_retry_after("-3", max_delay_s=5.0) == 0.0
-    assert parse_retry_after("not-a-date", max_delay_s=5.0) is None
+async def test_b3iq_client_retries_a_busy_api_and_reports_the_api_error(tmp_path: Path) -> None:
+    # The SDK retries a busy API up to 3 times, so the fourth attempt can still succeed.
+    attempts = 0
 
-    # Verify Retry-After > 5s is capped at 5.0s in actual request retry path
-    sleep_delays: list[float] = []
-
-    async def fake_sleep(delay: float) -> None:
-        sleep_delays.append(delay)
-
-    monkeypatch.setattr("app.b3iq_client.asyncio.sleep", fake_sleep)
-
-    # 1) Retries up to 3 times on 429 and 503, then succeeds on attempt 4
-    attempts = {"count": 0}
-
-    def retry_handler(request: httpx.Request) -> httpx.Response:
-        attempts["count"] += 1
-        if attempts["count"] == 1:
-            return httpx.Response(
-                429,
-                headers={"Retry-After": "30"},
-                json={"error": {"code": "concurrency_limited", "message": "Too many concurrent calls"}},
-            )
-        if attempts["count"] in {2, 3}:
-            return httpx.Response(
-                503,
-                json={"error": {"code": "node_unavailable", "message": "Node restarting"}},
-            )
+    def busy_then_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return problem("concurrency_limited", "Too many concurrent calls", retry_after="0")
+        if attempts in {2, 3}:
+            return problem("node_unavailable", "Node restarting", retry_after="0")
         return httpx.Response(200, json={"results": [{"url": "https://example.com", "title": "OK"}]})
 
-    client = B3IQClient(
-        make_settings(tmp_path, retry_base_delay_s=0.25),
-        transport=httpx.MockTransport(retry_handler),
-        max_retries=3,
-        retry_base_delay_s=0.25,
-        retry_max_delay_s=5.0,
-    )
+    client = B3IQClient(make_settings(tmp_path), sdk=mock_sdk(busy_then_ok))
     try:
         res = await client.vision_search("retry test")
-        assert attempts["count"] == 4
+        assert attempts == 4
         assert res["results"][0]["title"] == "OK"
-        # Attempt 0: Retry-After: 30 capped at 5.0s; attempt 1: 0.25 * 2^1 = 0.5s; attempt 2: 0.25 * 2^2 = 1.0s
-        assert sleep_delays == [5.0, 0.5, 1.0]
     finally:
         await client.aclose()
 
-    # 2) Never retries 400, 401, 403, 404
-    for status_code in (400, 401, 403, 404):
-        seen = {"count": 0}
+    # An error the API returns reaches the app with its status, code and detail, without a retry on 4xx.
+    for code in ("invalid_request", "unauthorized", "forbidden", "resource_not_found"):
+        attempts = 0
 
-        def non_retry_handler(request: httpx.Request, sc: int = status_code) -> httpx.Response:
-            seen["count"] += 1
-            return httpx.Response(sc, json={"code": f"err_{sc}", "detail": "Non-retryable"})
+        def refuse(request: httpx.Request, code: str = code) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            return problem(code, "No retry")
 
-        c = B3IQClient(
-            make_settings(tmp_path, retry_base_delay_s=0.005),
-            transport=httpx.MockTransport(non_retry_handler),
-            max_retries=3,
-            retry_base_delay_s=0.005,
-        )
+        client = B3IQClient(make_settings(tmp_path), sdk=mock_sdk(refuse))
         try:
             with pytest.raises(B3IQError) as exc_info:
-                await c.vision_search("fail fast")
-            assert exc_info.value.status == status_code
-            assert seen["count"] == 1
+                await client.vision_search("fail fast")
+            assert exc_info.value.to_dict() == {
+                "status": ERROR_CATALOG[code][0],
+                "code": code,
+                "detail": "No retry",
+                "endpoint": "/v1/vision/search",
+            }
+            assert attempts == 1
         finally:
-            await c.aclose()
+            await client.aclose()
+
+    # The chat route reports errors in the OpenAI shape. A call that gets no answer is a timeout or an unreachable API.
+    no_model = httpx.Response(404, json={"error": {"code": "model_not_available", "message": "No such model"}})
+    for answer, status, code in (
+        (no_model, 404, "model_not_available"),
+        (httpx.ReadTimeout("no answer"), 504, "upstream_timeout"),
+        (httpx.ConnectError("refused"), 502, "upstream_unreachable"),
+    ):
+
+        def fail(request: httpx.Request, answer: httpx.Response | Exception = answer) -> httpx.Response:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        client = B3IQClient(make_settings(tmp_path), sdk=mock_sdk(fail, max_retries=0))
+        try:
+            with pytest.raises(B3IQError) as exc_info:
+                await client.chat_completion([{"role": "user", "content": "hi"}])
+            assert (exc_info.value.status, exc_info.value.code) == (status, code)
+            assert exc_info.value.endpoint == "/v1/infer/chat/completions"
+        finally:
+            await client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_placeholder_api_key_filtering_and_b3os_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for placeholder in ("in-sandbox", "your-b3iq-api-key-here", "replace-me", "changeme", "  "):
-        assert sanitize_api_key(placeholder) is None
-    assert sanitize_api_key("b3iq_live_abc123") == "b3iq_live_abc123"
+async def test_run_routine_returns_a_failed_run_and_gives_up_on_one_that_does_not_end(tmp_path: Path) -> None:
+    def api(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/routines/broken/runs":
+            return httpx.Response(200, json={"id": "run_broken", "status": "failed", "error": {"code": "internal"}})
+        if path == "/v1/routines/slow/runs" or path == "/v1/routines/runs/run_slow":
+            return httpx.Response(200, json={"id": "run_slow", "status": "running"})
+        return problem("route_not_found", f"Unmocked route: {path}")
 
-    # Placeholder B3IQ_API_KEY falls back to real B3OS_API_KEY
-    monkeypatch.setenv("B3IQ_API_KEY", "your-b3iq-api-key-here")
-    monkeypatch.setenv("B3OS_API_KEY", "b3os_real_fallback_key")
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    cfg = load_settings()
-    assert cfg.b3iq_api_key == "b3os_real_fallback_key"
-    assert cfg.auth_mode == "api-key"
+    client = B3IQClient(make_settings(tmp_path), sdk=mock_sdk(api))
+    try:
+        # A run that failed is returned with its status: the pipeline decides what to do without it.
+        run = await client.run_routine("broken", {"urls": []}, wait_s=5.0)
+        assert (run["id"], run["status"]) == ("run_broken", "failed")
 
-    # Placeholder key passed directly in Settings must NOT send Authorization on non-infer endpoints
-    captured_headers: list[tuple[str, str | None]] = []
+        # A run that is still going when the wait ends is an upstream timeout.
+        with pytest.raises(B3IQError) as exc_info:
+            await client.run_routine("slow", {"urls": []}, wait_s=0.2)
+        assert (exc_info.value.status, exc_info.value.code) == (504, "upstream_timeout")
+        assert exc_info.value.endpoint == "/v1/routines/slow/runs"
+    finally:
+        await client.aclose()
 
-    def header_handler(request: httpx.Request) -> httpx.Response:
-        captured_headers.append((request.url.path, request.headers.get("authorization")))
+
+@pytest.mark.asyncio
+async def test_the_sdk_decides_how_calls_are_authorized(tmp_path: Path) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("authorization")))
         if request.url.path == "/v1/infer/chat/completions":
-            return httpx.Response(
-                200,
-                json={"choices": [{"message": {"content": "ok"}}], "model": "b3os/default"},
-            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "model": "b3os/default"})
         return httpx.Response(200, json={"results": []})
 
-    placeholder_settings = make_settings(tmp_path, api_key="your-b3iq-api-key-here")
-    assert placeholder_settings.auth_mode == "sandbox-grant"
-    c = B3IQClient(placeholder_settings, transport=httpx.MockTransport(header_handler))
-    try:
-        await c.vision_search("check headers")
-        await c.chat_completion([{"role": "user", "content": "hi"}])
-    finally:
-        await c.aclose()
+    async def reported(settings: Settings, sdk: AsyncB3IQ, *, call: bool = True) -> dict[str, Any]:
+        """What /api/config and /healthz say about authorization, after one search and one chat call."""
+        seen.clear()
+        app = create_app(settings=settings, b3iq_sdk=sdk)
+        async with app.router.lifespan_context(app):
+            if call:
+                await app.state.b3iq.vision_search("check headers")
+                await app.state.b3iq.chat_completion([{"role": "user", "content": "hi"}])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ui:
+                config = (await ui.get("/api/config")).json()
+                assert (await ui.get("/healthz")).json()["auth_mode"] == config["auth_mode"]
+                return config
 
-    assert captured_headers[0] == ("/v1/vision/search", None)
-    assert captured_headers[1] == ("/v1/infer/chat/completions", "Bearer in-sandbox")
+    # Inside the deployed service the SDK calls the API with no key: the service's grant authorizes it.
+    config = await reported(make_settings(tmp_path / "service"), mock_sdk(api))
+    assert seen == [("/v1/vision/search", None), ("/v1/infer/chat/completions", None)]
+    assert (config["auth_mode"], config["in_sandbox"]) == ("sandbox-grant", True)
+
+    # On a developer's machine the SDK sends the key to the API host.
+    with_key = AsyncB3IQ(
+        api_key="b3iq_key_test",
+        base_url="https://api.b3iq.test",
+        transport="http",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(api)),
+    )
+    config = await reported(make_settings(tmp_path / "developer"), with_key)
+    assert seen == [
+        ("/v1/vision/search", "Bearer b3iq_key_test"),
+        ("/v1/infer/chat/completions", "Bearer b3iq_key_test"),
+    ]
+    assert (config["auth_mode"], config["in_sandbox"]) == ("api-key", False)
+
+    # Demo mode makes no calls, whatever the SDK would use.
+    config = await reported(make_settings(tmp_path / "demo", demo_mode=True), mock_sdk(api), call=False)
+    assert config["auth_mode"] == "demo"
+
+
+def test_the_app_reaches_b3iq_only_through_the_sdk() -> None:
+    app_dir = Path(__file__).resolve().parent.parent / "app"
+    for module in sorted(app_dir.glob("*.py")):
+        code = module.read_text(encoding="utf-8")
+        for library in ("httpx", "requests", "aiohttp", "urllib.request"):
+            assert not re.search(rf"^\s*(import|from) {re.escape(library)}\b", code, re.M), (
+                f"app/{module.name} imports {library}: call B3IQ through the b3iq SDK"
+            )
 
 
 def test_sandbox_429_graceful_local_python_verification_fallback(tmp_path: Path) -> None:
     gw = MockB3IQGateway(sandbox_429=True)
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_sdk=mock_sdk(gw.handler),
     )
     with TestClient(app) as client:
         resp = client.post(
@@ -1101,7 +1144,7 @@ def test_render_video_referer_prefix_and_wait_zero(tmp_path: Path) -> None:
     gw = MockB3IQGateway(video_poll_steps=2)
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=httpx.MockTransport(gw.handler),
+        b3iq_sdk=mock_sdk(gw.handler),
         b3iq_video_poll_interval_s=0.005,
     )
     with TestClient(app) as client:
@@ -1197,7 +1240,7 @@ async def test_delete_active_dossier_cancels_task_cleanly_without_fk_error(tmp_p
 
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=SlowMockTransport(),
+        b3iq_sdk=mock_sdk(SlowMockTransport()),
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -1270,7 +1313,7 @@ async def test_fallback_vision_scrape_bounded_to_four_concurrent(tmp_path: Path)
 
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=ConcurrencyTrackingTransport(),
+        b3iq_sdk=mock_sdk(ConcurrencyTrackingTransport()),
     )
     async with app.router.lifespan_context(app):
         dossier = await app.state.orchestrator.run_sync(
@@ -1302,7 +1345,7 @@ def test_grounded_followups_persist_and_export_markdown(tmp_path: Path) -> None:
     gateway = MockB3IQGateway()
     app = create_app(
         settings=make_settings(tmp_path),
-        b3iq_transport=httpx.MockTransport(gateway.handler),
+        b3iq_sdk=mock_sdk(gateway.handler),
     )
     with TestClient(app) as client:
         # Unknown dossier -> 404
@@ -1376,7 +1419,7 @@ async def test_optional_slack_publish_routine_is_opt_in_and_non_fatal(tmp_path: 
                 body = json.loads(request.content.decode())
                 publish_calls.append(body)
                 if self._fail_publish:
-                    return httpx.Response(502, json={"code": "slack_down", "detail": "Slack error"})
+                    return problem("upstream_error", "Slack error")
                 return httpx.Response(200, json={"id": "run_pub_1", "status": "succeeded", "output": {}})
             return self._base.handler(request)
 
@@ -1391,7 +1434,7 @@ async def test_optional_slack_publish_routine_is_opt_in_and_non_fatal(tmp_path: 
             "public_url": "https://deep-research.b3iq.app",
         }
     )
-    app = create_app(settings=pub_cfg, b3iq_transport=PublishTrackingTransport())
+    app = create_app(settings=pub_cfg, b3iq_sdk=mock_sdk(PublishTrackingTransport()))
     async with app.router.lifespan_context(app):
         dossier = await app.state.orchestrator.run_sync(
             topic="Publish test topic",
@@ -1416,7 +1459,7 @@ async def test_optional_slack_publish_routine_is_opt_in_and_non_fatal(tmp_path: 
             "slack_channel": "C12345TEST",
         }
     )
-    app_fail = create_app(settings=fail_cfg, b3iq_transport=PublishTrackingTransport(fail_publish=True))
+    app_fail = create_app(settings=fail_cfg, b3iq_sdk=mock_sdk(PublishTrackingTransport(fail_publish=True)))
     async with app_fail.router.lifespan_context(app_fail):
         dossier2 = await app_fail.state.orchestrator.run_sync(
             topic="Publish non-fatal test",
@@ -1477,7 +1520,7 @@ def test_cited_samples_respect_source_choices(
     tmp_path: Path, topic: str, providers: list[str], phrase: str, expected_urls: list[str]
 ) -> None:
     gw = MockB3IQGateway(fail_all=True)
-    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_sdk=mock_sdk(gw.handler))
     with TestClient(app) as client:
         resp = client.post("/api/research", json={
             "topic": topic, "depth": "deep", "sources": providers, "verify_with_code": True,
@@ -1513,7 +1556,7 @@ def test_offline_plan_has_no_invented_evidence(
     tmp_path: Path, topic: str, providers: list[str], reason: str
 ) -> None:
     gw = MockB3IQGateway(fail_all=True)
-    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_transport=httpx.MockTransport(gw.handler))
+    app = create_app(settings=make_settings(tmp_path, demo_mode=True), b3iq_sdk=mock_sdk(gw.handler))
     with TestClient(app) as client:
         resp = client.post("/api/research", json={"topic": topic, "sources": providers, "verify_with_code": True})
         dossier_id = resp.json()["id"]
@@ -1592,7 +1635,7 @@ def test_missing_and_reordered_pages_preserve_evidence_in_followups_and_export(t
             return httpx.Response(200, json={"url": url, "markdown": "Page B"})
         return gw.handler(request)
 
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(handle))
     with TestClient(app) as client:
         res = client.post("/api/research", json={
             "topic": "How does tiling work?", "depth": "quick", "sources": ["web"], "verify_with_code": False,
@@ -1658,7 +1701,7 @@ def test_documentation_search_balances_manuals_and_requires_page_evidence(tmp_pa
             return httpx.Response(200, json={"url": url, "markdown": page if can_read else ""})
         return gw.handler(request)
 
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(handle))
     with TestClient(app) as client:
         res = client.post("/api/research", json={
             "topic": "Compare exports in Fern and Willow using official docs.",
@@ -1714,7 +1757,7 @@ def test_parallel_web_queries_preserve_order_and_user_scope(tmp_path: Path) -> N
         return gw.handler(request)
 
     ready = asyncio.Event()
-    app = create_app(settings=make_settings(tmp_path), b3iq_transport=httpx.MockTransport(handle))
+    app = create_app(settings=make_settings(tmp_path), b3iq_sdk=mock_sdk(handle))
     with TestClient(app) as client:
         res = client.post("/api/research", json={
             "topic": "site:manual.example Compare the WAL tradeoffs", "sources": ["web"],

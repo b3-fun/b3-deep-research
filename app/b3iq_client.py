@@ -2,39 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Awaitable
 
-import httpx
+import b3iq
+from b3iq import AsyncB3IQ, RequestOptions
 
-from .config import Settings, sanitize_api_key
+from .config import Settings
 
 TERMINAL_RUN_STATUSES = frozenset({"succeeded", "failed", "canceled", "cancelled"})
-RETRYABLE_STATUSES = frozenset({429, 503})
 DEFAULT_ACTION_MAJOR = "1"
-
-
-def parse_retry_after(header_value: str | None, *, max_delay_s: float = 5.0) -> float | None:
-    """Parse an HTTP Retry-After header (seconds or HTTP-date), capped at max_delay_s."""
-    if not header_value:
-        return None
-    raw = header_value.strip()
-    if not raw:
-        return None
-    try:
-        secs = float(raw)
-        return max(0.0, min(max_delay_s, secs))
-    except ValueError:
-        pass
-    try:
-        dt = parsedate_to_datetime(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        delta = (dt - datetime.now(timezone.utc)).total_seconds()
-        return max(0.0, min(max_delay_s, delta))
-    except (TypeError, ValueError):
-        return None
+DEFAULT_MAX_RETRIES = 3
 
 
 def normalize_action_ref(ref: str) -> str:
@@ -42,6 +19,14 @@ def normalize_action_ref(ref: str) -> str:
     if "@" in cleaned:
         return cleaned
     return f"{cleaned}@{DEFAULT_ACTION_MAJOR}"
+
+
+def _options(timeout_s: float, traceparent: str | None = None) -> RequestOptions:
+    """The SDK options of one call: its timeout, and the trace of the request it serves when there is one."""
+    options: RequestOptions = {"timeout": timeout_s}
+    if traceparent:
+        options["traceparent"] = traceparent
+    return options
 
 
 class B3IQError(Exception):
@@ -71,153 +56,54 @@ class B3IQError(Exception):
 
 
 class B3IQClient:
-    """Async client for B3IQ's in-sandbox or API-key gateway."""
+    """What the research pipeline needs from B3IQ, called through the `b3iq` SDK."""
 
     def __init__(
         self,
         settings: Settings,
         *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        max_retries: int | None = None,
-        retry_base_delay_s: float | None = None,
-        retry_max_delay_s: float | None = None,
+        sdk: AsyncB3IQ | None = None,
         video_poll_interval_s: float = 1.0,
     ) -> None:
         self.settings = settings
-        self.base_url = settings.b3iq_api_url
-        self._max_retries = settings.max_retries if max_retries is None else max(0, max_retries)
-        self._retry_base_delay_s = (
-            settings.retry_base_delay_s if retry_base_delay_s is None else max(0.0, retry_base_delay_s)
-        )
-        self._retry_max_delay_s = (
-            settings.retry_max_delay_s if retry_max_delay_s is None else max(0.0, retry_max_delay_s)
-        )
+        # With no options the SDK finds its own way: inside the deployed service it calls the API with no key
+        # (the service's `uses:` grant in b3iq.yaml decides what it may call), and on a developer's machine it
+        # uses B3IQ_API_KEY.
+        self._b3iq = sdk or AsyncB3IQ(max_retries=DEFAULT_MAX_RETRIES)
         self._video_poll_interval_s = max(0.0, video_poll_interval_s)
-        self._client = httpx.AsyncClient(
-            base_url=self.base_url,
-            transport=transport,
-            timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
-        )
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        await self._b3iq.aclose()
 
-    def _headers(
-        self,
-        *,
-        for_infer: bool = False,
-        content_type: str = "application/json",
-        traceparent: str | None = None,
-    ) -> dict[str, str]:
-        headers: dict[str, str] = {"content-type": content_type}
-        key = sanitize_api_key(self.settings.b3iq_api_key)
-        if key:
-            headers["authorization"] = f"Bearer {key}"
-        elif for_infer:
-            headers["authorization"] = "Bearer in-sandbox"
-        if traceparent:
-            headers["traceparent"] = traceparent
-        return headers
+    @property
+    def in_sandbox(self) -> bool:
+        """Whether the SDK calls the API on its own machine with no key, as it does inside a B3IQ sandbox."""
+        return self._b3iq.routes["node_kind"] != "edge"
 
-    def _compute_retry_delay(self, attempt: int, retry_after_header: str | None) -> float:
-        parsed = parse_retry_after(retry_after_header, max_delay_s=self._retry_max_delay_s)
-        if parsed is not None:
-            return parsed
-        return min(self._retry_max_delay_s, self._retry_base_delay_s * (2**attempt))
+    @property
+    def auth_mode(self) -> str:
+        """How calls are authorized: `demo` makes none, `api-key` sends a developer's key and
+        `sandbox-grant` relies on the service's grant."""
+        if self.settings.demo_mode:
+            return "demo"
+        return "api-key" if self._b3iq.api_key and not self.in_sandbox else "sandbox-grant"
 
-    async def _request(
-        self,
-        method: str,
-        path: str,
-        *,
-        json_body: Any = None,
-        content: bytes | str | None = None,
-        content_type: str = "application/json",
-        for_infer: bool = False,
-        timeout_s: float = 65.0,
-        traceparent: str | None = None,
-    ) -> dict[str, Any]:
-        headers = self._headers(
-            for_infer=for_infer,
-            content_type=content_type,
-            traceparent=traceparent,
-        )
-        resp: httpx.Response | None = None
-        for attempt in range(self._max_retries + 1):
-            try:
-                if content is not None:
-                    resp = await self._client.request(
-                        method,
-                        path,
-                        content=content,
-                        headers=headers,
-                        timeout=timeout_s,
-                    )
-                else:
-                    resp = await self._client.request(
-                        method,
-                        path,
-                        json=json_body,
-                        headers=headers,
-                        timeout=timeout_s,
-                    )
-            except httpx.TimeoutException as exc:
-                raise B3IQError(
-                    status=504,
-                    code="upstream_timeout",
-                    detail=f"Request to B3IQ timed out after {timeout_s:.0f}s",
-                    endpoint=path,
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise B3IQError(
-                    status=502,
-                    code="upstream_unreachable",
-                    detail=f"Could not reach B3IQ gateway at {self.base_url}: {exc}",
-                    endpoint=path,
-                ) from exc
-
-            if resp.status_code in RETRYABLE_STATUSES and attempt < self._max_retries:
-                delay = self._compute_retry_delay(attempt, resp.headers.get("retry-after"))
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                continue
-            break
-
-        assert resp is not None
-        if resp.status_code == 204 or not resp.content:
-            if resp.is_success:
-                return {}
-            raise B3IQError(
-                status=resp.status_code,
-                code=f"http_{resp.status_code}",
-                detail=resp.reason_phrase or "Upstream error",
-                endpoint=path,
-            )
-
+    async def _call(self, endpoint: str, request: Awaitable[Any]) -> dict[str, Any]:
+        """Await one SDK call. A failure is the app's own `B3IQError`, and an empty answer is an empty dict."""
         try:
-            data = resp.json()
-        except ValueError:
-            data = {"detail": resp.text[:400]}
-
-        if not resp.is_success:
-            err = data.get("error") if isinstance(data, dict) else None
-            if isinstance(err, dict):
-                code = str(err.get("code") or err.get("type") or f"http_{resp.status_code}")
-                detail = str(err.get("message") or err.get("detail") or resp.reason_phrase)
-            elif isinstance(data, dict):
-                code = str(data.get("code") or f"http_{resp.status_code}")
-                detail = str(data.get("detail") or data.get("message") or resp.reason_phrase)
-            else:
-                code = f"http_{resp.status_code}"
-                detail = str(data)[:300]
+            data = await request
+        except b3iq.B3IQTimeoutError as exc:
+            raise B3IQError(status=504, code="upstream_timeout", detail=exc.detail, endpoint=endpoint) from exc
+        except b3iq.B3IQConnectionError as exc:
+            raise B3IQError(status=502, code="upstream_unreachable", detail=exc.detail, endpoint=endpoint) from exc
+        except b3iq.B3IQError as exc:
             raise B3IQError(
-                status=resp.status_code,
-                code=code,
-                detail=detail,
-                endpoint=path,
-            )
-
-        return data if isinstance(data, dict) else {"data": data}
+                status=exc.status or 502,
+                code=exc.code,
+                detail=exc.detail,
+                endpoint=endpoint,
+            ) from exc
+        return dict(data) if isinstance(data, dict) else {}
 
     async def chat_completion(
         self,
@@ -234,13 +120,9 @@ class B3IQClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        data = await self._request(
-            "POST",
+        data = await self._call(
             "/v1/infer/chat/completions",
-            json_body=payload,
-            for_infer=True,
-            timeout_s=120.0,
-            traceparent=traceparent,
+            self._b3iq.infer.create_chat_completion(payload, **_options(120.0, traceparent)),
         )
         choices = data.get("choices") or []
         content = ""
@@ -264,12 +146,9 @@ class B3IQClient:
         payload: dict[str, Any] = {"query": query, "limit": max(1, min(20, limit))}
         if freshness in {"day", "week", "month", "year"}:
             payload["freshness"] = freshness
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/vision/search",
-            json_body=payload,
-            timeout_s=45.0,
-            traceparent=traceparent,
+            self._b3iq.vision.search(payload, **_options(45.0, traceparent)),
         )
 
     async def vision_scrape(
@@ -279,16 +158,12 @@ class B3IQClient:
         only_main_content: bool = True,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/vision/scrape",
-            json_body={
-                "url": url,
-                "formats": ["markdown"],
-                "only_main_content": only_main_content,
-            },
-            timeout_s=65.0,
-            traceparent=traceparent,
+            self._b3iq.vision.scrape(
+                {"url": url, "formats": ["markdown"], "only_main_content": only_main_content},
+                **_options(65.0, traceparent),
+            ),
         )
 
     async def run_routine(
@@ -296,31 +171,29 @@ class B3IQClient:
         name: str,
         input_data: dict[str, Any],
         *,
-        wait_s: int = 55,
-        poll_timeout_s: float = 90.0,
-        poll_interval_s: float = 1.0,
+        wait_s: float = 90.0,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
-        deadline = time.monotonic() + poll_timeout_s
-        run = await self._request(
-            "POST",
-            f"/v1/routines/{name}/runs?wait={max(1, min(60, wait_s))}",
-            json_body={"input": input_data},
-            timeout_s=float(wait_s + 15),
-            traceparent=traceparent,
+        """Run a published routine and wait up to `wait_s` seconds for it to end, whatever its final status."""
+        endpoint = f"/v1/routines/{name}/runs"
+        request = self._b3iq.routines.create_run(
+            name,
+            {"input": input_data},
+            wait=wait_s,
+            raise_on_failure=False,
+            # The request that starts the run stays open for at most 60 of those seconds.
+            **_options(min(60.0, wait_s) + 15.0, traceparent),
         )
-        while run.get("status") not in TERMINAL_RUN_STATUSES and time.monotonic() < deadline:
-            run_id = run.get("id")
-            if not run_id:
-                break
-            await asyncio.sleep(poll_interval_s)
-            run = await self._request(
-                "GET",
-                f"/v1/routines/runs/{run_id}",
-                timeout_s=15.0,
-                traceparent=traceparent,
-            )
-        return run
+        try:
+            # The SDK checks the time only when the run sends an event, so a quiet run is cut off here.
+            return await asyncio.wait_for(self._call(endpoint, request), timeout=wait_s + 15.0)
+        except asyncio.TimeoutError as exc:
+            raise B3IQError(
+                status=504,
+                code="upstream_timeout",
+                detail=f"Routine {name} did not end within {wait_s:.0f}s",
+                endpoint=endpoint,
+            ) from exc
 
     async def call_action(
         self,
@@ -330,12 +203,12 @@ class B3IQClient:
         timeout_s: float = 45.0,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/actions/call",
-            json_body={"ref": normalize_action_ref(ref), "input": input_data},
-            timeout_s=timeout_s,
-            traceparent=traceparent,
+            self._b3iq.actions.call(
+                {"ref": normalize_action_ref(ref), "input": input_data},
+                **_options(timeout_s, traceparent),
+            ),
         )
 
     async def create_hands_sandbox(
@@ -365,12 +238,9 @@ class B3IQClient:
             "egress": {"mode": "deny"},
             "metadata": tags,
         }
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/sandboxes",
-            json_body=payload,
-            timeout_s=60.0,
-            traceparent=traceparent,
+            self._b3iq.sandboxes.create_sandbox(payload, **_options(60.0, traceparent)),
         )
 
     async def write_sandbox_file(
@@ -381,16 +251,11 @@ class B3IQClient:
         *,
         traceparent: str | None = None,
     ) -> None:
-        from urllib.parse import urlencode
-
-        qs = urlencode({"path": path, "mkdir": "1"})
-        await self._request(
-            "PUT",
-            f"/v1/sandboxes/{sandbox_id}/files?{qs}",
-            content=text.encode("utf-8"),
-            content_type="application/octet-stream",
-            timeout_s=45.0,
-            traceparent=traceparent,
+        await self._call(
+            f"/v1/sandboxes/{sandbox_id}/files",
+            self._b3iq.sandboxes.write_file(
+                sandbox_id, text, path=path, mkdir=True, **_options(45.0, traceparent)
+            ),
         )
 
     async def run_sandbox_code(
@@ -402,23 +267,23 @@ class B3IQClient:
         timeout_ms: int = 30000,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
-        return await self._request(
-            "POST",
+        return await self._call(
             f"/v1/sandboxes/{sandbox_id}/run_code",
-            json_body={
-                "code": code,
-                "language": language,
-                "timeout_ms": max(1000, min(60000, timeout_ms)),
-            },
-            timeout_s=float(timeout_ms / 1000.0 + 15.0),
-            traceparent=traceparent,
+            self._b3iq.sandboxes.run_code(
+                sandbox_id,
+                {
+                    "code": code,
+                    "language": language,
+                    "timeout_ms": max(1000, min(60000, timeout_ms)),
+                },
+                **_options(float(timeout_ms / 1000.0 + 15.0), traceparent),
+            ),
         )
 
     async def delete_sandbox(self, sandbox_id: str) -> None:
-        await self._request(
-            "DELETE",
+        await self._call(
             f"/v1/sandboxes/{sandbox_id}",
-            timeout_s=15.0,
+            self._b3iq.sandboxes.delete_sandbox(sandbox_id, **_options(15.0)),
         )
 
     async def render_screenshot(
@@ -444,12 +309,9 @@ class B3IQClient:
         }
         if metadata:
             payload["metadata"] = metadata
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/render/screenshots",
-            json_body=payload,
-            timeout_s=60.0,
-            traceparent=traceparent,
+            self._b3iq.render.create_screenshot(payload, **_options(60.0, traceparent)),
         )
 
     async def render_video(
@@ -483,22 +345,17 @@ class B3IQClient:
         }
         if metadata:
             payload["metadata"] = metadata
-        return await self._request(
-            "POST",
+        return await self._call(
             "/v1/render/videos",
-            json_body=payload,
-            timeout_s=60.0,
-            traceparent=traceparent,
+            self._b3iq.render.create_video(payload, **_options(60.0, traceparent)),
         )
 
     async def get_render_video(
         self, video_id: str, *, traceparent: str | None = None
     ) -> dict[str, Any]:
-        return await self._request(
-            "GET",
+        return await self._call(
             f"/v1/render/videos/{video_id}",
-            timeout_s=20.0,
-            traceparent=traceparent,
+            self._b3iq.render.get_video(video_id, **_options(20.0, traceparent)),
         )
 
     async def poll_render_video(
@@ -510,7 +367,10 @@ class B3IQClient:
         poll_interval_s: float | None = None,
         traceparent: str | None = None,
     ) -> dict[str, Any]:
-        """Poll GET /v1/render/videos/{id} until terminal JobStatus or timeout."""
+        """Read the video until it ends or the time is up, and return it as last read.
+
+        The service's `render` grant lets it read the videos it made, not follow their event stream.
+        """
         interval = (
             self._video_poll_interval_s
             if poll_interval_s is None
