@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -849,15 +850,15 @@ def test_routine_404_fallback_hands_teardown_on_error_and_video_render(tmp_path:
         video_calls = [c for c in gw.calls if c["path"] == "/v1/render/videos"]
         assert len(video_calls) == 1
         vbody = video_calls[0]["json"]
+        assert vbody["source"] == {"sandbox": "self", "port": 8000, "path": f"/dossiers/{dossier_id}/briefing"}
         assert (
-            vbody["source"]["url"]
+            vdata["metadata"]["source_url"]
             == f"https://proxy.b3iq.app/sbx/host1/8000/tok123/dossiers/{dossier_id}/briefing"
         )
         assert isinstance(vbody["beats"], list) and len(vbody["beats"]) >= 1
         assert vbody["style"] == {"background": "auto", "frame": "browser"}
         assert "scroll" not in vbody
         assert "goal" not in vbody
-        assert "sandbox" not in vbody["source"]
 
 
 def test_source_canonicalization_and_deduplication() -> None:
@@ -1140,10 +1141,12 @@ def test_sandbox_429_graceful_local_python_verification_fallback(tmp_path: Path)
         )
 
 
-def test_render_video_referer_prefix_and_wait_zero(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_b3iq", [True, False])
+def test_render_video_source_and_wait_zero(tmp_path: Path, on_b3iq: bool) -> None:
     gw = MockB3IQGateway(video_poll_steps=2)
+    settings = make_settings(tmp_path)
     app = create_app(
-        settings=make_settings(tmp_path),
+        settings=settings if on_b3iq else replace(settings, b3iq_sandbox_id=None),
         b3iq_sdk=mock_sdk(gw.handler),
         b3iq_video_poll_interval_s=0.005,
     )
@@ -1174,10 +1177,13 @@ def test_render_video_referer_prefix_and_wait_zero(tmp_path: Path) -> None:
         assert vid.json()["status"] == "queued"
         assert gw.video_poll_count == 0
         video_calls = [c for c in gw.calls if c["path"] == "/v1/render/videos"]
-        assert (
-            video_calls[0]["json"]["source"]["url"]
-            == f"https://proxy.b3iq.app/sbx/node9/8000/abc/dossiers/{dossier_id}/briefing"
+        # On B3IQ the recorder opens the port itself: a link-only address would refuse it.
+        url = f"https://proxy.b3iq.app/sbx/node9/8000/abc/dossiers/{dossier_id}/briefing"
+        path = f"/dossiers/{dossier_id}/briefing"
+        assert video_calls[0]["json"]["source"] == (
+            {"sandbox": "self", "port": 8000, "path": path} if on_b3iq else {"url": url}
         )
+        assert vid.json()["metadata"]["source_url"] == url
 
 
 def test_db_startup_recovery_marks_interrupted_dossiers_failed(tmp_path: Path) -> None:
