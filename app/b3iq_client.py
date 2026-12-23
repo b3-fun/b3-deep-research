@@ -317,7 +317,7 @@ class B3IQClient:
     async def render_video(
         self,
         *,
-        source_url: str,
+        source: dict[str, Any],
         title: str | None = None,
         style: dict[str, Any] | None = None,
         metadata: dict[str, str] | None = None,
@@ -337,7 +337,7 @@ class B3IQClient:
             },
         ]
         payload: dict[str, Any] = {
-            "source": {"url": source_url},
+            "source": source,
             "beats": beats,
             "voice": None,
             "style": style if style is not None else {"background": "auto", "frame": "browser"},

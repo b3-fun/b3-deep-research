@@ -57,7 +57,8 @@ services:
       B3IQ_PUBLIC_URL: https://deep-research.b3iq.app
       SLACK_CHANNEL: C0000000000
     ports:
-      - { port: 8000, access: public, first_byte_s: 95 }
+      # Opens with a link you share. Use public to let anyone in: that needs credit on your account.
+      - { port: 8000, access: link, first_byte_s: 95 }
     readiness:
       http: { port: 8000, path: /healthz }
       timeout_s: 120

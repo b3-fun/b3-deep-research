@@ -517,9 +517,16 @@ def create_app(
 
         try:
             if req.mode == "video":
-                source_url = _build_external_url(request, f"/dossiers/{dossier_id}/briefing")
+                path = f"/dossiers/{dossier_id}/briefing"
+                source_url = _build_external_url(request, path)
+                # The recorder's browser has no link to a link-only address, so on B3IQ it opens this port directly.
+                source = (
+                    {"sandbox": "self", "port": 8000, "path": path}
+                    if cfg.b3iq_sandbox_id
+                    else {"url": source_url}
+                )
                 res = await client.render_video(
-                    source_url=source_url,
+                    source=source,
                     title=f"Executive research briefing for {dossier['title'][:80]}",
                     metadata={"dossier_id": dossier_id},
                     traceparent=traceparent,

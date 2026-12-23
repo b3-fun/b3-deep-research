@@ -46,7 +46,7 @@ Open [localhost:8000](http://localhost:8000). **Demo mode** opens saved examples
 
 Deploy your fork with [b3iq.yaml](./b3iq.yaml). The service uses B3IQ inference, web retrieval and the arXiv, Wikipedia and Hacker News packs. Optional Python checks use an isolated sandbox. The example buttons still open saved material. Submit your question with **Research** to run a live search.
 
-Live runs use credits. The default public deployment shares reports, questions and follow-ups. Restrict access before researching private topics. For optional automatic publishing, configure a Slack connection, your channel and your own public URL in [b3iq.slack.yaml](./b3iq.slack.yaml).
+Live runs use credits. The app opens with a link you share: run `b3iq app link` for one. Everyone with it sees the same reports, questions and follow-ups. To let anyone in, set `access: public` in the manifest, which needs credit on your account. For optional automatic publishing, configure a Slack connection, your channel and your own public URL in [b3iq.slack.yaml](./b3iq.slack.yaml).
 
 ## API
 
